@@ -3,8 +3,9 @@
 /*
  * OP-TEE DTS for DBL MYC-YF135 with STM32MP135F (BR2_PACKAGE_DBL_SOC_STM32MP135F)
  *
- * SAES provides HUK/hardware unique key. Enabled nodes match upstream
- * stm32mp135f-dk.dts (OP-TEE 4.3.0 has no PKA driver, CRYP stays off).
+ * SAES provides the HUK (DHUK). Note: OP-TEE < 4.4 never selected DHUK
+ * and derived from a zero AES key instead. PKA and CRYP remain off, all
+ * DBL TAs perform ECDSA in software via mbedTLS.
  */
 
 #include "stm32mp135-myc-yf135-optee.dts"

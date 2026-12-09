@@ -87,6 +87,9 @@ endif
 # Software HUK subkey derivation (D, or F without SAES), OP-TEE <= 3.x SSK scheme
 OPTEE_OS_MAKE_OPTS += CFG_CORE_HUK_SUBKEY_COMPAT=y
 
+# OP-TEE 4.11 default off: debug-access PTA (unused).
+OPTEE_OS_MAKE_OPTS += CFG_STM32_DEBUG_ACCESS_PTA=n
+
 ifneq ($(BR2_PACKAGE_DBL_OTP_WRITE),y)
 OPTEE_OS_MAKE_OPTS += CFG_STM32_BSEC_WRITE=n
 endif

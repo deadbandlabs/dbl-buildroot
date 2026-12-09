@@ -16,6 +16,10 @@
   "arm-trusted-firmware-lts-v2.14.10.tar.gz" =
     "27ea020f37b253f2638fdeb1f16ce7f59bfecf955777fee2feeebe423bd7a929";
 
+  # OP-TEE, GitHub archives of 4.11.0 (optee_os f54190f22611, optee_client da81fb7b3078)
+  "optee-os-4.11.0.tar.gz" = "e357633822c5382adbbb3c62781eb362afd8260599a5ce158a243ead74beee8e";
+  "optee-client-4.11.0.tar.gz" = "64fda6c814fa527d3d8badb3340a70dbc1c914377826e0c43eb1e8f778e72082";
+
   # mbedTLS for TF-A TBB (package/dbl-tf-a-mbedtls/dbl-tf-a-mbedtls.hash)
   "mbedtls-3.6.7.tar.bz2" = "a7e8bcbec0e6f761b4af24f25677626b35f762f68eef79c08677a363212d11f6";
 }
