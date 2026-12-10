@@ -37,7 +37,7 @@ This project tracks upstream LTS releases through Buildroot 2025.02.y (LTS). All
 | Linux kernel | 6.12.112 (LTS) | pinned in defconfig `BR2_LINUX_KERNEL_CUSTOM_VERSION_VALUE`; toolchain headers pinned to match (`BR2_DEFAULT_KERNEL_VERSION`) |
 | U-Boot | 2026.07 | pinned in defconfig `BR2_TARGET_UBOOT_CUSTOM_VERSION_VALUE` |
 | TF-A | lts-v2.14.10 (LTS) | pinned in defconfig `BR2_TARGET_ARM_TRUSTED_FIRMWARE_CUSTOM_TARBALL_LOCATION` |
-| OP-TEE | 4.3.0 | via Buildroot 2025.02 `BR2_TARGET_OPTEE_OS_LATEST` |
+| OP-TEE | 4.11.0 | pinned in defconfig `BR2_TARGET_OPTEE_OS_CUSTOM_TARBALL_LOCATION` |
 
 Hashes for versions pinned past the Buildroot release: `nix/source-hashes.nix`.
 
@@ -60,7 +60,7 @@ The STM32MP135 SoC supports different hardware security features depending on th
 |---|---|---|
 | ROM secure boot (signed FSBL, key hash in OTP) | yes | no |
 | SAES hardware unique key (OP-TEE secure storage, unit and DeviceID keys) | yes | no (common all-zero HUK) |
-| Verified-boot (`BR2_PACKAGE_DBL_VERIFIED_BOOT`) | full support with signed signed FSBL and fused key hash | integrity only (tampering is detected, FSBL and FIP can be rewritten successfully by root) |
+| Verified-boot (`BR2_PACKAGE_DBL_VERIFIED_BOOT`) | full support with signed FSBL and fused key hash | integrity only (tampering is detected, FSBL and FIP can be rewritten successfully by root) |
 
 The built variant is chosen with `BR2_PACKAGE_DBL_SOC_STM32MP135D` (default) or `BR2_PACKAGE_DBL_SOC_STM32MP135F`. If `BR2_PACKAGE_DBL_VERIFIED_BOOT` is
 selected with a 135D build, a warning will be printed. Neither OTP fusing nor ROM secure boot is enabled by default.
@@ -69,7 +69,11 @@ Verified-boot builds build TF-A with Trusted Board Boot (`TRUSTED_BOARD_BOOT`), 
 
 ## Signing keys
 
-Builds sign with **public, insecure test keys**. See `board/myc-yf135/insecure-test-key/README.md` for what they cover and how products set their own keys and re-sign release images.
+Builds sign with **public, insecure test keys**. See `board/myc-yf135/insecure-test-key/README.md` for what they cover and how parent projects set their own keys and re-sign release images.
+
+ROM and TF-A on this platform can only verify ECDSA P-256. With dbl-buildroot, all usage of P-256 keys is per-unit, derived in the unitkey TA (`package/dbl-tee`). A unit's TA signs its TF-A certificates (and its FSBL, in a consent session) for a release manifest signed by a key in `BR2_PACKAGE_DBL_MANIFEST_PUBKEYS`. Fleet-wide keys are RSA-3072 (FIT, RAUC, sysext, release manifests) or P-384 (DeviceID CA).
+
+Per-unit provisioning (consent session, `dbl-provision`) signs the unit's FSBL and FIPs and writes the SOM EEPROM (`board/myc-yf135/dbl-bootid.toml`, layout v2). The EEPROM holds only the signatures of the unit's certificates, allowing a host to rebuild a bootable FSBL and FIP from the EEPROM and a published release (`support/verified-boot/dbl_rescue.py`).
 
 ## Safe harbour and acknowledgements
 

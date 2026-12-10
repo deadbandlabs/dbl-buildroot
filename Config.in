@@ -52,6 +52,17 @@ config BR2_PACKAGE_DBL_VERIFIED_BOOT
 
 	  Set this in a parent fragment directly, not menuconfig.
 
+config BR2_PACKAGE_DBL_MANIFEST_PUBKEYS
+	string "Manifest signing public keys"
+	depends on BR2_PACKAGE_DBL_VERIFIED_BOOT
+	help
+	  Space-separated paths to X.509 certificates (.crt, RSA-3072).
+	  The unitkey TA signs FSBLs and TF-A certificates only for a
+	  manifest (image hashes of a release) signed by one of these keys.
+
+	  When empty, uses the insecure test key. See:
+	  (board/myc-yf135/insecure-test-key/README.md).
+
 config BR2_PACKAGE_DBL_FIT_PUBKEYS
 	string "FIT signing public keys"
 	depends on BR2_PACKAGE_DBL_VERIFIED_BOOT
@@ -66,20 +77,16 @@ config BR2_PACKAGE_DBL_FIT_PUBKEYS
 	  U-Boot accepts only that key. Re-sign images with a listed key
 	  using sign-rootimg.sh.
 
-config BR2_PACKAGE_DBL_CONSENT
-	bool "Consent/programmer build"
+config BR2_PACKAGE_DBL_SERVICE
+	bool "Programmer (service) build"
 	depends on BR2_PACKAGE_DBL_VERIFIED_BOOT
 	help
 	  Run U-Boot only when the boot pins select USB DFU boot.
 	  OP-TEE leaves the SOM EEPROM write-protect pin non-secure.
-	  The consent TA reports a consent build.
+	  The consent TA reports consent mode.
 
-config BR2_PACKAGE_DBL_CONSENT_BOOT
-	bool "Consent session build"
-	depends on BR2_PACKAGE_DBL_CONSENT
-	help
-	  U-Boot boots the factory rootfs instead of the USB programmer.
-	  OP-TEE includes the unitkey TA.
+	  U-Boot runs stm32prog for NAND programming or consent
+	  sessions (board/myc-yf135/uboot-env-consent.txt).
 
 config BR2_PACKAGE_DBL_NAND_LOCK
 	bool "Lock FSBLs and fip-factory in NAND"
@@ -88,8 +95,8 @@ config BR2_PACKAGE_DBL_NAND_LOCK
 	help
 	  U-Boot write-protects fsbl1, fsbl2 and fip-factory before
 	  Linux starts (uboot-env-nand-lock.txt). Only a power cycle
-	  removes the lock: USB DFU flashing after a reset without
-	  power-off fails on these partitions.
+	  removes the lock. Writes from Linux and USB DFU re-flashing
+	  after a reset fails on these partitions preventing overwrite.
 
 config BR2_PACKAGE_DBL_UBOOT_ENV_WRITEABLE
 	string "U-Boot env vars writable from flash"

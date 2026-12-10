@@ -7,17 +7,25 @@
 # Each slot holds one signed object padded with 0xff.
 # If any slot's object fails its signature check, it is counted as empty.
 #
-# Formats:
-#   bytes        raw/free data not read by dbl-buildroot
-#   header       "DBID" + u8 layout_version, padded 0xff
-#   fsbl-header  first 512 bytes of a signed STM32MP13 FSBL image
-#                (see: support/stm32-sign.py)
-#   x509-der     one X.509 certificate, DER
+# Formats (integers little endian, signatures raw r || s):
+#   bytes         raw/free data not read by dbl-buildroot
+#   header        "DBID" + u8 layout_version, padded 0xff
+#   fsbl-header   first 512 bytes of a signed STM32MP13 FSBL image
+#                 (support/verified-boot/stm32_sign.py); image = header + published BL2
+#                 zero padded to image_length
+#   unit          W_s, W_c (X || Y, 64 each), key cert sigs (64 each):
+#                 tos-key W_s, nt-key W_s, tos-key W_c, nt-key W_c
+#   deviceid-sig  serial (8) || CA sig P-384 (96) || CN (24, NUL padded)
+#                 (support/verified-boot/dbl_deviceid.py)
+#   set-sigs      SHA-256 of the release manifest (32), sigs (64 each): TKC
+#                 listing W_s, TKC listing W_c, cfg cert (slot key of the
+#                 paired FSBL header), tos + nt content stock (W_s), tos + nt
+#                 content service (W_c)
 
 [eeprom]
 size = 0x1000
 page = 32
-layout_version = 1
+layout_version = 2
 
 [[slot]]
 name = "parent"
@@ -34,43 +42,50 @@ format = "header"
 usage = "Erased indicates unprovisioned"
 
 [[slot]]
-name = "fsbl"
+name = "unit"
 offset = 0x120
+size = 0x180
+format = "unit"
+usage = "World public keys and key certificate signatures"
+
+[[slot]]
+name = "deviceid"
+offset = 0x2a0
+size = 0x80
+format = "deviceid-sig"
+usage = "DeviceID certificate (CA signature, serial, CN), rebuilt with the TA public key"
+
+[[slot]]
+name = "fsbl"
+offset = 0x320
 size = 0x200
 format = "fsbl-header"
-usage = "Header of the current FSBL; image = header + published BL2 zero padded to image_length"
+usage = "Header of the current FSBL"
+
+[[slot]]
+name = "set"
+offset = 0x520
+size = 0x1e0
+format = "set-sigs"
+usage = "Certificate signatures of a release for the fsbl slot (rescue set)"
 
 [[slot]]
 name = "fsbl-prev"
-offset = 0x320
+offset = 0x700
 size = 0x200
 format = "fsbl-header"
 usage = "Header of the previous FSBL, kept until the new FSBL is verified"
 
 [[slot]]
-name = "tkc-consent"
-offset = 0x520
-size = 0x300
-format = "x509-der"
-usage = "TF-A trusted key cert for consent keys, used for building consent FIP"
+name = "set-prev"
+offset = 0x900
+size = 0x1e0
+format = "set-sigs"
+usage = "Certificate signatures of a release for the fsbl-prev slot"
 
 [[slot]]
-name = "tkc-stock"
-offset = 0x820
-size = 0x300
-format = "x509-der"
-usage = "TF-A trusted key cert stock keys, rescue backup if NAND FIP is lost"
-
-[[slot]]
-name = "cfg-cert"
-offset = 0xb20
-size = 0x280
-format = "x509-der"
-usage = "TF-A STM32MP config cert, paired with either trusted key cert"
-
-[[slot]]
-name = "deviceid"
-offset = 0xda0
-size = 0x260
-format = "x509-der"
-usage = "DeviceID cert for unit identity attestation"
+name = "reserve"
+offset = 0xae0
+size = 0x520
+format = "bytes"
+usage = "Unallocated"

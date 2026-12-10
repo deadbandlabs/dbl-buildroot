@@ -1,5 +1,5 @@
-# U-Boot programmer fragment layered on top of board/myc-yf135/uboot.config
-# Built into the dedicated programmer FIP referenced by flashlayout.tsv as
+# U-Boot programmer (service) fragment layered on top of board/myc-yf135/uboot.config
+# Built into the programmer FIP referenced by flashlayout.tsv as
 # fsbl-boot / fip-boot. Only used for loading to RAM
 #
 # Using env NOWHERE so env_relocate() never calls ubi_part() on
@@ -7,3 +7,6 @@
 
 # CONFIG_ENV_IS_IN_UBI is not set
 CONFIG_ENV_IS_NOWHERE=y
+
+# Legacy image = U-Boot scripts sent to stm32prog (uboot-env-consent.txt)
+CONFIG_LEGACY_IMAGE_FORMAT=y

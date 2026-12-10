@@ -1,12 +1,14 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Copyright 2026 Deadband Inc. */
 /*
- * P-256 keys derived from the hardware unique key (HUK) and the calling TA's
- * UUID (PTA_SYSTEM_DERIVE_TA_UNIQUE_KEY), recomputed on every use.
+ * P-256 / P-384 keys derived from the hardware unique key (HUK) and the
+ * calling TA's UUID (PTA_SYSTEM_DERIVE_TA_UNIQUE_KEY), recomputed on every use.
  *
- * Derivation input: label || counter. The first counter value whose output is
+ * Derivation input = label || counter. The first counter value whose output is
  * a valid scalar (1 <= d < n) is the key. Changing a label, the counter
- * encoding or the UUID changes the key on every device.
+ * encoding or the UUID changes the key on every device. P-384 joins two
+ * derivations (dbl_key_load_curve).
+ * P-384 retries on d >= n too (probability ~2^-194 per try)
  *
  * Header-only: each TA links its own copy.
  */
@@ -22,7 +24,7 @@
 
 #define DBL_KEY_SCALAR_SIZE	32
 #define DBL_KEY_LABEL_MAX	32
-/* Retries for an invalid scalar (probability ~2^-32 each) */
+/* Retries for an invalid scalar (P-256 probability ~2^-32 each) */
 #define DBL_KEY_MAX_TRIES	8
 
 static inline int dbl_key_rng(void *ctx __unused, unsigned char *buf,
@@ -68,22 +70,48 @@ static inline TEE_Result dbl_key_derive(const uint8_t *label,
 	return res;
 }
 
-/* Loads the private key for label and computes its public key */
-static inline TEE_Result dbl_key_load(const uint8_t *label, size_t label_len,
-				      mbedtls_ecp_keypair *kp)
+/*
+ * Loads the private key for label and computes its public key.
+ * P-256: d = derive(label, counter). P-384 scalar is 48 bytes, derivations
+ * cap at TA_DERIVED_KEY_MAX_SIZE = 32, d = derive(label || 'a', counter) ||
+ * derive(label || 'b', counter)[0:16]
+ */
+static inline TEE_Result dbl_key_load_curve(mbedtls_ecp_group_id curve,
+					    const uint8_t *label,
+					    size_t label_len,
+					    mbedtls_ecp_keypair *kp)
 {
-	uint8_t d[DBL_KEY_SCALAR_SIZE] = { };
+	uint8_t d[2 * DBL_KEY_SCALAR_SIZE] = { };
+	uint8_t ab[DBL_KEY_LABEL_MAX] = { };
+	size_t d_len = DBL_KEY_SCALAR_SIZE;
 	TEE_Result res = TEE_ERROR_GENERIC;
 	int ret = 0;
 	uint8_t i = 0;
 
+	if (curve == MBEDTLS_ECP_DP_SECP384R1) {
+		if (label_len + 1 > DBL_KEY_LABEL_MAX)
+			return TEE_ERROR_BAD_PARAMETERS;
+		memcpy(ab, label, label_len);
+		d_len = 48;
+	} else if (curve != MBEDTLS_ECP_DP_SECP256R1) {
+		return TEE_ERROR_BAD_PARAMETERS;
+	}
+
 	for (i = 0; i < DBL_KEY_MAX_TRIES; i++) {
-		res = dbl_key_derive(label, label_len, i, d);
+		if (d_len == DBL_KEY_SCALAR_SIZE) {
+			res = dbl_key_derive(label, label_len, i, d);
+		} else {
+			ab[label_len] = 'a';
+			res = dbl_key_derive(ab, label_len + 1, i, d);
+			ab[label_len] = 'b';
+			if (!res)
+				res = dbl_key_derive(ab, label_len + 1, i,
+						     d + DBL_KEY_SCALAR_SIZE);
+		}
 		if (res)
 			goto out;
 		/* Rejects d = 0 and d >= n */
-		ret = mbedtls_ecp_read_key(MBEDTLS_ECP_DP_SECP256R1, kp, d,
-					   sizeof(d));
+		ret = mbedtls_ecp_read_key(curve, kp, d, d_len);
 		if (ret != MBEDTLS_ERR_ECP_INVALID_KEY)
 			break;
 	}
@@ -99,7 +127,15 @@ out:
 	return res;
 }
 
-/* X || Y, 64 bytes */
+/* P-256 key for label */
+static inline TEE_Result dbl_key_load(const uint8_t *label, size_t label_len,
+				      mbedtls_ecp_keypair *kp)
+{
+	return dbl_key_load_curve(MBEDTLS_ECP_DP_SECP256R1, label, label_len,
+				  kp);
+}
+
+/* X || Y, 64 bytes (P-256) */
 static inline TEE_Result dbl_key_xy(const mbedtls_ecp_keypair *kp,
 				    uint8_t xy[64])
 {
@@ -114,25 +150,38 @@ static inline TEE_Result dbl_key_xy(const mbedtls_ecp_keypair *kp,
 	return TEE_SUCCESS;
 }
 
-/* ECDSA over a SHA-256 digest, random k; raw r || s, 64 bytes */
-static inline TEE_Result dbl_key_sign(mbedtls_ecp_keypair *kp,
-				      const uint8_t hash[32], uint8_t rs[64])
+/*
+ * ECDSA over a curve-sized digest (P-256: SHA-256, P-384: SHA-384), random
+ * k, raw r || s, 2 * curve bytes
+ */
+static inline TEE_Result dbl_key_sign_n(mbedtls_ecp_keypair *kp,
+					const uint8_t *hash, size_t n,
+					uint8_t *rs)
 {
 	mbedtls_mpi r;
 	mbedtls_mpi s;
 	TEE_Result res = TEE_SUCCESS;
 
+	if (n != (kp->MBEDTLS_PRIVATE(grp).pbits + 7) / 8)
+		return TEE_ERROR_BAD_PARAMETERS;
 	mbedtls_mpi_init(&r);
 	mbedtls_mpi_init(&s);
 	if (mbedtls_ecdsa_sign(&kp->MBEDTLS_PRIVATE(grp), &r, &s,
-			       &kp->MBEDTLS_PRIVATE(d), hash, 32,
+			       &kp->MBEDTLS_PRIVATE(d), hash, n,
 			       dbl_key_rng, NULL) ||
-	    mbedtls_mpi_write_binary(&r, rs, 32) ||
-	    mbedtls_mpi_write_binary(&s, rs + 32, 32))
+	    mbedtls_mpi_write_binary(&r, rs, n) ||
+	    mbedtls_mpi_write_binary(&s, rs + n, n))
 		res = TEE_ERROR_GENERIC;
 	mbedtls_mpi_free(&r);
 	mbedtls_mpi_free(&s);
 	return res;
+}
+
+/* P-256 ECDSA over a SHA-256 digest, raw r || s, 64 bytes */
+static inline TEE_Result dbl_key_sign(mbedtls_ecp_keypair *kp,
+				      const uint8_t hash[32], uint8_t rs[64])
+{
+	return dbl_key_sign_n(kp, hash, 32, rs);
 }
 
 #endif /* DBL_KEY_H */

@@ -49,6 +49,7 @@ path = [
   "board/myc-yf135/insecure-test-key/insecure-test-key.crt",
   "board/myc-yf135/insecure-test-key/insecure-tbb-key.pem",
   "board/myc-yf135/insecure-test-key/insecure-deviceid-ca.crt",
+  "board/myc-yf135/insecure-test-key/insecure-deviceid-ca.key",
   "board/myc-yf135/dbl-bootid-example.bin",
 ]
 precedence = "aggregate"

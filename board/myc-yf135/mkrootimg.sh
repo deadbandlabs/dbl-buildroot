@@ -21,7 +21,7 @@
 #
 # Kernel cmdline extras from the compiled U-Boot env:
 #   machine_id_arg   systemd.machine_id from the die UID (uboot-env.txt)
-#   consent_arg      dbl.consent=1 in consent sessions (uboot-env-consent-boot.txt)
+#   consent_arg      dbl.consent=1 in consent sessions (uboot-env-consent.txt)
 #   parent_bootargs  set by the parent's parent_boot_hook
 set -eu
 

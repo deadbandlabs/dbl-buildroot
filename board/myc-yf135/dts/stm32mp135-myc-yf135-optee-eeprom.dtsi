@@ -4,12 +4,12 @@
  * SOM EEPROM write-protect: PA14 (high = protected, SOM pull-up).
  *
  * Make PA14 secure-only, preventing Linux from modifying pin state.
- * Consent builds may write EEPROM (BR2_PACKAGE_DBL_CONSENT -> -DDBL_CONSENT)
+ * Service builds may write EEPROM (BR2_PACKAGE_DBL_SERVICE -> -DDBL_SERVICE)
  */
 
 #include <dt-bindings/gpio/stm32mp_gpio.h>
 
-#ifndef DBL_CONSENT
+#ifndef DBL_SERVICE
 &gpioa {
 	st,protreg = <TZPROT(14)>;
 };

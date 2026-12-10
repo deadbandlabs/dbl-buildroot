@@ -24,7 +24,6 @@ BR2_DL_DIR    ?= $(OUTPUT_BASE)/dl
 RELEASE_DEFCONFIG    := $(CURDIR)/configs/myc_yf135_defconfig
 DEBUG_FRAGMENT       := $(CURDIR)/configs/myc_yf135_debug.fragment
 PROGRAMMER_FRAGMENT  := $(CURDIR)/configs/myc_yf135_programmer.fragment
-CONSENT_FRAGMENT     := $(CURDIR)/configs/myc_yf135_consent.fragment
 # Gated by BR2_PACKAGE_DBL_VERIFIED_BOOT inside merge-defconfig.py (dbl-merge-if)
 VERIFIED_FRAGMENT    := $(CURDIR)/configs/myc_yf135_verified.fragment
 ifeq ($(filter-out 135d 135f,$(SOC)),)
@@ -101,23 +100,19 @@ LOG     ?= $(LOG_DIR)/$(shell date +%Y%m%d-%H%M%S).log
 # release    = output/release/    production NAND artifacts (ENV_IS_IN_UBI)
 # debug      = output/debug/      verbose logging variant of release
 # programmer = output/programmer/ USB DFU loader (ENV_IS_NOWHERE), used as
-#                                 fsbl-boot/fip-boot in flashlayout.tsv
-# consent    = output/consent/    USB DFU loaded, boots the factory rootfs
-#                                 (fip-consent.bin; flash-dfu --consent)
+#                                 fsbl-boot/fip-boot in flashlayout.tsv and
+#                                 with verified boot for consent sessions
+#                                 (consent.tsv + consent.scr)
 # Override O directly to use a custom output path.
 #
-# release/debug builds chain programmer and consent build with
-# BR2_PACKAGE_DBL_VERIFIED_BOOT=y
-# Set BUILD_PROGRAMMER=0 to opt out of both
+# release/debug builds chain the programmer build
+# Set BUILD_PROGRAMMER=0 to opt out
 BUILD_PROGRAMMER ?= 1
 
 ifeq ($(MODE),debug)
 _BUILD_TARGETS  :=
 _UPDATE_LATEST  := true
 else ifeq ($(MODE),programmer)
-_BUILD_TARGETS  := arm-trusted-firmware
-_UPDATE_LATEST  := false
-else ifeq ($(MODE),consent)
 _BUILD_TARGETS  := arm-trusted-firmware
 _UPDATE_LATEST  := false
 else
@@ -131,7 +126,8 @@ endif
 #   release    = RELEASE_DEFCONFIG + VERIFIED_FRAGMENT + CONFIG_FRAGMENT
 #   debug      = RELEASE_DEFCONFIG + VERIFIED_FRAGMENT + CONFIG_FRAGMENT + DEBUG_FRAGMENT + CONFIG_FRAGMENT_DEBUG
 #   programmer = RELEASE_DEFCONFIG + VERIFIED_FRAGMENT + CONFIG_FRAGMENT + PROGRAMMER_FRAGMENT
-#   consent    = RELEASE_DEFCONFIG + VERIFIED_FRAGMENT + CONFIG_FRAGMENT + CONSENT_FRAGMENT
+#                (+ CONFIG_FRAGMENT_DEBUG when chained from a debug build,
+#                whose FIT keys boot a debug factory rootfs in the consent session)
 # VERIFIED_FRAGMENT only applies when the merged result sets BR2_PACKAGE_DBL_VERIFIED_BOOT=y
 # Empty/unset slots are filtered out
 _MERGE_DELTAS := $(VERIFIED_FRAGMENT)
@@ -142,9 +138,9 @@ ifeq ($(MODE),debug)
 else ifeq ($(MODE),programmer)
   _MERGE_DELTAS += $(strip $(CONFIG_FRAGMENT))
   _MERGE_DELTAS += $(PROGRAMMER_FRAGMENT)
-else ifeq ($(MODE),consent)
-  _MERGE_DELTAS += $(strip $(CONFIG_FRAGMENT))
-  _MERGE_DELTAS += $(CONSENT_FRAGMENT)
+  ifeq ($(PROGRAMMER_OF),debug)
+    _MERGE_DELTAS += $(strip $(CONFIG_FRAGMENT_DEBUG))
+  endif
 else
   _MERGE_DELTAS += $(strip $(CONFIG_FRAGMENT))
 endif
@@ -198,18 +194,16 @@ endef
 
 .DEFAULT_GOAL := all
 
-.PHONY: help all release debug programmer consent regen-toolchain-defconfig toolchain
+.PHONY: help all release debug programmer regen-toolchain-defconfig toolchain
 
 help:
 	@echo "Common targets:"
 	@echo "  make                              Build release variant"
 	@echo "  MODE=debug make                   Build debug variant"
 	@echo "  MODE=programmer make              Build programmer (USB DFU) variant (TF-A + FIP only)"
-	@echo "  MODE=consent make                 Build consent session variant (TF-A + FIP only)"
 	@echo "  make release                      Alias for release build"
 	@echo "  make debug                        Alias for debug build"
 	@echo "  make programmer                   Alias for programmer build"
-	@echo "  make consent                      Alias for consent build"
 	@echo "  make regen-toolchain-defconfig    Regenerate toolchain defconfig from main"
 	@echo "  make toolchain                    Build relocatable external-toolchain SDK"
 
@@ -217,13 +211,11 @@ help:
 regen-toolchain-defconfig:
 	$(CURDIR)/support/pre-commit/check-toolchain-defconfig.sh
 
-# Programmer/consent sub-build dirs: output/<mode>,
-# or <O>-programmer and <O>-consent when O is given on command line
+# Programmer sub-build dir = output/programmer, or <O>-programmer when O is
+# given on command line
 _PROGRAMMER_O = $(OUTPUT_BASE)/output/programmer
-_CONSENT_O    = $(OUTPUT_BASE)/output/consent
 ifeq ($(origin O),command line)
 _PROGRAMMER_O = $(O)-programmer
-_CONSENT_O    = $(O)-consent
 endif
 
 # Merged config sets verified boot (run after $(_APPLY_DEFCONFIG))
@@ -232,21 +224,17 @@ _IS_VERIFIED = grep -q '^BR2_PACKAGE_DBL_VERIFIED_BOOT=y' $(O)/.config
 all:
 	@mkdir -p $(O) $(LOG_DIR) $(CCACHE_DIR)
 	$(_APPLY_DEFCONFIG)
-ifeq ($(MODE),consent)
-	@$(_IS_VERIFIED) || { echo "ERROR: MODE=consent requires BR2_PACKAGE_DBL_VERIFIED_BOOT=y" >&2; exit 1; }
-endif
 	$(BR2_MAKE) $(_BUILD_TARGETS) 2>&1 | tee $(LOG); exit $${PIPESTATUS[0]}
 	@if [ "$(_UPDATE_LATEST)" = "true" ]; then \
 		ln -sfn $(MODE) $(OUTPUT_BASE)/output/latest; \
 		echo "INFO: $(OUTPUT_BASE)/output/latest -> $(MODE)"; \
 	fi
-ifeq ($(filter programmer consent,$(MODE)),)
+ifneq ($(MODE),programmer)
 ifeq ($(BUILD_PROGRAMMER),1)
-	$(MAKE) MODE=programmer O=$(_PROGRAMMER_O) OUTPUT_BASE=$(OUTPUT_BASE) BR2_DL_DIR=$(BR2_DL_DIR) BR2_EXTERNAL='$(BR2_EXTERNAL)' all
-	if $(_IS_VERIFIED); then $(MAKE) MODE=consent O=$(_CONSENT_O) OUTPUT_BASE=$(OUTPUT_BASE) BR2_DL_DIR=$(BR2_DL_DIR) BR2_EXTERNAL='$(BR2_EXTERNAL)' all; fi
+	$(MAKE) MODE=programmer PROGRAMMER_OF=$(MODE) O=$(_PROGRAMMER_O) OUTPUT_BASE=$(OUTPUT_BASE) BR2_DL_DIR=$(BR2_DL_DIR) BR2_EXTERNAL='$(BR2_EXTERNAL)' all
 ifneq ($(wildcard $(FLASHLAYOUT_SRC)),)
 	$(BUNDLE_IMAGES_SCRIPT) $(O)/images $(_PROGRAMMER_O)/images $(FLASHLAYOUT_SRC) \
-		$$($(_IS_VERIFIED) && echo $(_CONSENT_O)/images)
+		$$($(_IS_VERIFIED) && echo $(O)/host/bin)
 	@echo "INFO: Generated $(O)/images/flashlayout.tsv"
 endif
 endif
@@ -260,9 +248,6 @@ debug:
 
 programmer:
 	$(MAKE) MODE=programmer all
-
-consent:
-	$(MAKE) MODE=consent all
 
 # Build SDK from the toolchain-only defconfig and unpack it to $(TOOLCHAIN_SDK_OUT)
 # Mirrors the Nix stage-1 (.#toolchain): make sdk -> untar -> relocate-sdk.sh

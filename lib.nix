@@ -50,9 +50,6 @@ in
       # images by default. Override with a project-specific fragment path, or
       # set to null to disable the programmer build entirely.
       programmerFragment ? "configs/myc_yf135_programmer.fragment",
-      # Consent session variant fragment, built alongside programmer variant
-      # with BR2_PACKAGE_DBL_VERIFIED_BOOT=y. Set to null to disable.
-      consentFragment ? "configs/myc_yf135_consent.fragment",
       extraExternalSrcs ? [ ],
       # Extra rootfs overlay dirs to stack onto BR2_ROOTFS_OVERLAY
       # for image content built by Nix instead of a Buildroot package
@@ -108,7 +105,6 @@ in
                 configFragment
                 configFragmentDebug
                 programmerFragment
-                consentFragment
                 extraSourceHashes
                 ;
               self = ./.;

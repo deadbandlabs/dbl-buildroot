@@ -48,6 +48,8 @@ DBL_MP13X_BOOTID_DTSI = $(HOST_DIR)/bin/python3 \
 	$(BR2_EXTERNAL_DBL_MP13X_PATH)/board/myc-yf135/dbl-bootid.py dtsi $(DBL_MP13X_BOOTID).toml
 # _DEPENDENCIES is read when linux.mk/uboot.mk are parsed, before this file
 $(LINUX_TARGET_BUILD) $(UBOOT_TARGET_BUILD): | host-python3
+# EEPROM layout edits rebuild device trees with the new nvmem cells
+$(LINUX_TARGET_BUILD) $(UBOOT_TARGET_BUILD): $(DBL_MP13X_BOOTID).toml
 
 ifeq ($(BR2_PACKAGE_DBL_VERIFIED_BOOT),y)
 define DBL_MP13X_BOOTID_INSTALL_IMAGES
@@ -94,9 +96,9 @@ ifneq ($(BR2_PACKAGE_DBL_OTP_WRITE),y)
 OPTEE_OS_MAKE_OPTS += CFG_STM32_BSEC_WRITE=n
 endif
 
-# Consent build additions
-ifeq ($(BR2_PACKAGE_DBL_CONSENT),y)
-OPTEE_OS_MAKE_OPTS += CPPFLAGS="$(TARGET_CPPFLAGS) -DDBL_CONSENT"
+# Service build additions
+ifeq ($(BR2_PACKAGE_DBL_SERVICE),y)
+OPTEE_OS_MAKE_OPTS += CPPFLAGS="$(TARGET_CPPFLAGS) -DDBL_SERVICE"
 endif
 
 # No loadable TAs: in-tree TAs are signed with OP-TEE's public default key,
@@ -131,8 +133,7 @@ DBL_UBOOT_ENV_FILES := \
 	$(DBL_PARENT_UBOOT_ENV)
 define UBOOT_DBL_MP13X_DEFAULT_ENV
 	cat $(DBL_UBOOT_ENV_FILES) \
-		$(if $(BR2_PACKAGE_DBL_CONSENT),$(BR2_EXTERNAL_DBL_MP13X_PATH)/board/myc-yf135/uboot-env-consent.txt) \
-		$(if $(BR2_PACKAGE_DBL_CONSENT_BOOT),$(BR2_EXTERNAL_DBL_MP13X_PATH)/board/myc-yf135/uboot-env-consent-boot.txt) \
+		$(if $(BR2_PACKAGE_DBL_SERVICE),$(BR2_EXTERNAL_DBL_MP13X_PATH)/board/myc-yf135/uboot-env-consent.txt) \
 		> $(@D)/dbl-default-env.txt
 	if grep -q '^CONFIG_ENV_WRITEABLE_LIST=y' $(@D)/.config; then \
 		sed '/^\.flags=/s/$$/$(DBL_UBOOT_ENV_WRITEABLE)/' \
@@ -211,8 +212,8 @@ endef
 UBOOT_POST_BUILD_HOOKS += UBOOT_DBL_MP13X_FIT_PUBKEYS
 $(UBOOT_TARGET_BUILD): $(DBL_MP13X_FIT_PUBKEYS) | host-dtc
 
-# TF-A Trusted Board Boot: every certificate is signed with the test key;
-# always re-sign release FIPs with sign-fip.sh
+# TF-A Trusted Board Boot signs every certificate with the test key, units
+# replace them per unit (unitkey TA, dbl-provision)
 DBL_MP13X_TBB_KEY = $(BR2_EXTERNAL_DBL_MP13X_PATH)/board/myc-yf135/insecure-test-key/insecure-tbb-key.pem
 $(ARM_TRUSTED_FIRMWARE_TARGET_BUILD): $(DBL_MP13X_TBB_KEY) | dbl-tf-a-mbedtls $(BR2_CMAKE_HOST_DEPENDENCY)
 define ARM_TRUSTED_FIRMWARE_DBL_MP13X_CHECK_TBB_KEYS
@@ -224,7 +225,7 @@ define ARM_TRUSTED_FIRMWARE_DBL_MP13X_CHECK_TBB_KEYS
 endef
 ARM_TRUSTED_FIRMWARE_POST_BUILD_HOOKS += ARM_TRUSTED_FIRMWARE_DBL_MP13X_CHECK_TBB_KEYS
 
-# Target fiptool for rauc/fip-install (unit certificate splice)
+# Target fiptool for dbl-provision (unit certificate splice)
 DBL_MP13X_FIPTOOL_DIR = $(ARM_TRUSTED_FIRMWARE_DIR)/tools/fiptool
 define ARM_TRUSTED_FIRMWARE_DBL_MP13X_TARGET_FIPTOOL
 	$(TARGET_CC) $(TARGET_CFLAGS) $(TARGET_LDFLAGS) -std=c99 \
@@ -238,6 +239,7 @@ endef
 ARM_TRUSTED_FIRMWARE_POST_BUILD_HOOKS += ARM_TRUSTED_FIRMWARE_DBL_MP13X_TARGET_FIPTOOL
 define ARM_TRUSTED_FIRMWARE_DBL_MP13X_INSTALL_FIPTOOL
 	$(INSTALL) -D -m 0755 $(@D)/fiptool-target $(TARGET_DIR)/usr/bin/fiptool
+	$(INSTALL) -D -m 0755 $(DBL_MP13X_FIPTOOL_DIR)/fiptool $(HOST_DIR)/bin/fiptool
 endef
 ARM_TRUSTED_FIRMWARE_POST_INSTALL_TARGET_HOOKS += ARM_TRUSTED_FIRMWARE_DBL_MP13X_INSTALL_FIPTOOL
 $(ARM_TRUSTED_FIRMWARE_TARGET_BUILD): | openssl
@@ -294,9 +296,7 @@ define DBL_MP13X_RAUC_CONF
 	$(INSTALL) -D -m 0644 $(DBL_MP13X_RAUC_KEYRING) $(TARGET_DIR)/etc/rauc/keyring.pem
 	$(if $(BR2_PACKAGE_DBL_VERIFIED_BOOT),
 		$(INSTALL) -D -m 755 $(BR2_EXTERNAL_DBL_MP13X_PATH)/board/myc-yf135/rauc/pre-install \
-			$(TARGET_DIR)/usr/lib/rauc/pre-install
-		$(INSTALL) -D -m 755 $(BR2_EXTERNAL_DBL_MP13X_PATH)/board/myc-yf135/rauc/fip-install \
-			$(TARGET_DIR)/usr/lib/rauc/fip-install)
+			$(TARGET_DIR)/usr/lib/rauc/pre-install)
 endef
 TARGET_FINALIZE_HOOKS += DBL_MP13X_RAUC_CONF
 target-finalize: $(DBL_MP13X_RAUC_KEYRING)

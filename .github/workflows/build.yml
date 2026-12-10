@@ -111,7 +111,7 @@ name: Build
             bash -c 'set -e;
             make debug VERIFIED=1 SOC=135d;
             cp -a output/debug/images output/images-135d;
-            for m in debug programmer consent; do
+            for m in debug programmer; do
             make MODE=$m optee-os-dirclean arm-trusted-firmware-dirclean; done;
             make debug VERIFIED=1 SOC=135f;
             cp -a output/debug/images output/images-135f'

@@ -19,6 +19,8 @@ HEADER_MAGIC = b"DBID"
 FSBL_MAGIC = b"STM2"
 FSBL_HEADER_LEN = 512
 ERASED = 0xFF
+# Fixed-size formats present unless erased (all 0xff)
+FIXED = {"unit": 384, "deviceid-sig": 128, "set-sigs": 480}
 
 
 def die(msg):
@@ -53,6 +55,9 @@ def der_len(b):
 
 def object_len(fmt, b, version):
     """Length of the object at the start of slot data b, or 0 if none."""
+    if fmt in FIXED:
+        n = FIXED[fmt]
+        return n if len(b) >= n and any(x != ERASED for x in b[:n]) else 0
     if b[0] == ERASED:
         return 0
     if fmt == "header":

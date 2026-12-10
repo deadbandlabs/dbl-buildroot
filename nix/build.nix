@@ -48,9 +48,6 @@
   # Optional programmer (USB DFU loader TF-A + FIP) defconfig fragment.
   # Bundled into $out/images as tf-a-programmer.stm32 / fip-programmer.bin.
   programmerFragment ? null,
-  # Optional consent session (USB DFU loaded, boots factory rootfs) fragment.
-  # Built only with programmerFragment; bundled as fip-consent.bin + consent.tsv.
-  consentFragment ? null,
   # Lockfile path used for source prefetch + lock generation
   # Parent repos override this via lib.nix's `lockfile` param
   # (paths resolve relative to the parent repo root)
@@ -189,9 +186,10 @@ let
   verifiedFragment = self + "/configs/myc_yf135_verified.fragment";
   debugFragment = self + "/configs/myc_yf135_debug.fragment";
 
-  # USB DFU loader variant (programmer, consent): TF-A + FIP only, in output-<name>
+  # USB DFU loader variant (programmer): TF-A + FIP only, in output-<name>
+  # extraFragments: after the loader fragment (debug image = configFragmentDebug, as the Makefile)
   buildLoaderVariant =
-    name: fragment:
+    name: fragment: extraFragments:
     let
       deltas = [
         verifiedFragment
@@ -199,6 +197,9 @@ let
       ++ (pkgs.lib.optional (configFragment != null) configFragment)
       ++ [
         (buildExternalSrc + "/${fragment}")
+      ]
+      ++ extraFragments
+      ++ [
         externalToolchainFragment
       ];
     in
@@ -279,7 +280,11 @@ let
   # missing from the release download set
   # Loaders build per variant (sharing would change release hash)
   mkImage =
-    { name, variantFragments }:
+    {
+      name,
+      variantFragments,
+      loaderFragments ? [ ],
+    }:
     pkgs.stdenv.mkDerivation {
       inherit name;
       src = buildroot;
@@ -332,14 +337,7 @@ let
           sdk
       ''
       + pkgs.lib.optionalString (programmerFragment != null) (
-        buildLoaderVariant "programmer" programmerFragment
-        + pkgs.lib.optionalString (consentFragment != null) ''
-          # BR2_PACKAGE_DBL_CONSENT depends on verified boot
-          # Build runs in-tree (no O=). Buildroot writes .config to $PWD, not output/
-          if grep -q '^BR2_PACKAGE_DBL_VERIFIED_BOOT=y' .config; then
-          ${buildLoaderVariant "consent" consentFragment}
-          fi
-        ''
+        buildLoaderVariant "programmer" programmerFragment loaderFragments
       );
 
       installPhase = ''
@@ -356,7 +354,7 @@ let
               $out/images \
               $PWD/output-programmer/images \
               ${buildExternalSrc}/${flashLayoutPath} \
-              $([ -d output-consent/images ] && echo "$PWD/output-consent/images")
+              $(grep -q '^BR2_PACKAGE_DBL_VERIFIED_BOOT=y' .config && echo "$PWD/output/host/bin")
           ''
         else
           ''
@@ -384,6 +382,7 @@ let
       debugFragment
       configFragmentDebug
     ];
+    loaderFragments = pkgs.lib.optional (configFragmentDebug != null) configFragmentDebug;
   };
 in
 {

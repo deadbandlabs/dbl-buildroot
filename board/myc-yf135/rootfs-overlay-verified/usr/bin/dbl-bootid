@@ -4,8 +4,8 @@
 # dbl-bootid: access per-unit verified boot data
 #
 # The EEPROM accepts writes only while its write-protect (PA14) is low.
-# OP-TEE blocks access to PA14 except in a consent build
-# (BR2_PACKAGE_DBL_CONSENT), else gpioset fails and EEPROM writes are dropped.
+# OP-TEE blocks access to PA14 except in a service build
+# (BR2_PACKAGE_DBL_SERVICE), else gpioset fails and EEPROM writes are dropped.
 #
 # USAGE:
 #   dbl-bootid dump OUT          read 0x100-0xfff (dbl-bootid area)

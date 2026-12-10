@@ -23,11 +23,8 @@ define DBL_TEE_INSTALL_TARGET_CMDS
 endef
 
 ifeq ($(BR2_PACKAGE_DBL_TEE),y)
-DBL_TEE_TAS = dbl_consent dbl_deviceid
-# Unit keys only exist in the consent session OP-TEE
-ifeq ($(BR2_PACKAGE_DBL_CONSENT_BOOT),y)
-DBL_TEE_TAS += dbl_unitkey
-endif
+# Same unitkey UUID in stock and programmer OP-TEE = same keys
+DBL_TEE_TAS = dbl_consent dbl_deviceid dbl_unitkey
 DBL_TEE_TA_DIR = $(DBL_TEE_PKGDIR)/src/ta
 
 # Parent TAs: each dir lands in OP-TEE ta/<basename>, next to dbl_include
@@ -47,10 +44,17 @@ $(foreach ta,$(sort $(DBL_TEE_EXTRA_TAS)),\
 		$(error BR2_PACKAGE_DBL_TEE_EXTRA_TA_DIRS: two dirs named $(ta))))
 endif
 
+# Manifest public keys for the unitkey TA (dbl_include/dbl_manifest_keys.h)
+DBL_TEE_MANIFEST_PUBKEYS = $(or $(call qstrip,$(BR2_PACKAGE_DBL_MANIFEST_PUBKEYS)),\
+	$(BR2_EXTERNAL_DBL_MP13X_PATH)/board/myc-yf135/insecure-test-key/insecure-test-key.crt)
+
 define OPTEE_OS_DBL_TEE_COPY_TAS
 	cp -r $(DBL_TEE_TA_DIR)/dbl_include $(addprefix $(DBL_TEE_TA_DIR)/,$(DBL_TEE_TAS)) \
 		$(DBL_TEE_EXTRA_TA_DIRS) $(@D)/ta/
+	$(DBL_TEE_PKGDIR)/manifest-keys.sh $(HOST_DIR)/bin/openssl $(DBL_TEE_MANIFEST_PUBKEYS) \
+		> $(@D)/ta/dbl_include/dbl_manifest_keys.h
 endef
+OPTEE_OS_DEPENDENCIES += host-openssl
 OPTEE_OS_PRE_BUILD_HOOKS += OPTEE_OS_DBL_TEE_COPY_TAS
 OPTEE_OS_MAKE_OPTS += \
 	CFG_TA_MBEDTLS_SELF_TEST=n \
