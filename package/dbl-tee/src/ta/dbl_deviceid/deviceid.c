@@ -1,27 +1,29 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright 2026 Deadband Inc.
 /*
- * DeviceID: one P-256 key per chip, derived from the hardware unique key
+ * One P-384 DeviceID key per chip, derived from the hardware unique key
  * (HUK) and this TA's UUID on every use.
- * Signs only attestation challenges: DBL_ATTEST_PREFIX || nonce.
+ * Signs only attestation challenges, DBL_ATTEST_PREFIX || nonce (SHA-384)
  *
- * Requires hardware SAES. On STM32MP13xD OP-TEE derives from an all-zero HUK:
- * every such device has the same, publicly computable key.
+ * Requires hardware SAES (BR2_PACKAGE_DBL_SOC_STM32MP135F).
+ * On STM32MP13xD OP-TEE derives from an all-zero insecure HUK, every such device
+ * has the same, publicly computable key.
  *
  * Changing DERIVE_LABEL or the UUID changes every device's key (dbl_key.h).
  */
 #include <dbl_key.h>
 #include <dbl_tee.h>
-#include <mbedtls/sha256.h>
+#include <mbedtls/sha512.h>
 #include <string.h>
 #include <tee_internal_api.h>
 
-#define DERIVE_LABEL	"dbl-deviceid-v1"
+#define DERIVE_LABEL	"dbl-deviceid-v2"
 
 static TEE_Result load_key(mbedtls_ecp_keypair *kp)
 {
-	return dbl_key_load((const uint8_t *)DERIVE_LABEL,
-			    sizeof(DERIVE_LABEL) - 1, kp);
+	return dbl_key_load_curve(MBEDTLS_ECP_DP_SECP384R1,
+				  (const uint8_t *)DERIVE_LABEL,
+				  sizeof(DERIVE_LABEL) - 1, kp);
 }
 
 static TEE_Result get_pubkey(uint32_t pt, TEE_Param params[TEE_NUM_PARAMS])
@@ -62,7 +64,7 @@ static TEE_Result attest(uint32_t pt, TEE_Param params[TEE_NUM_PARAMS])
 	uint8_t msg[sizeof(DBL_ATTEST_PREFIX) - 1 + DBL_ATTEST_NONCE_MAX] = { };
 	size_t prefix_len = sizeof(DBL_ATTEST_PREFIX) - 1;
 	size_t nonce_len = 0;
-	uint8_t hash[32] = { };
+	uint8_t hash[48] = { };
 	uint8_t sig[DBL_DEVICEID_SIG_SIZE] = { };
 	mbedtls_ecp_keypair kp;
 	TEE_Result res = TEE_ERROR_GENERIC;
@@ -80,16 +82,17 @@ static TEE_Result attest(uint32_t pt, TEE_Param params[TEE_NUM_PARAMS])
 		return TEE_ERROR_SHORT_BUFFER;
 	}
 
-	/* Copy first: the nonce sits in memory the client can change */
+	/* Copy first, the client can change shared memory at any time */
 	memcpy(msg, DBL_ATTEST_PREFIX, prefix_len);
 	memcpy(msg + prefix_len, params[0].memref.buffer, nonce_len);
-	if (mbedtls_sha256(msg, prefix_len + nonce_len, hash, 0))
+	/* is384 = 1: SHA-384 */
+	if (mbedtls_sha512(msg, prefix_len + nonce_len, hash, 1))
 		return TEE_ERROR_GENERIC;
 
 	mbedtls_ecp_keypair_init(&kp);
 	res = load_key(&kp);
 	if (!res)
-		res = dbl_key_sign(&kp, hash, sig);
+		res = dbl_key_sign_n(&kp, hash, sizeof(hash), sig);
 	if (!res) {
 		memcpy(params[1].memref.buffer, sig, sizeof(sig));
 		params[1].memref.size = sizeof(sig);

@@ -9,3 +9,19 @@ config BR2_PACKAGE_DBL_TEE
 	  filesystem), and the dbl-tee command line client:
 	  - consent: reports whether OP-TEE is a consent build
 	  - deviceid: per-chip attestation key
+
+config BR2_PACKAGE_DBL_TEE_EXTRA_TA_DIRS
+	string "Extra early TA source dirs"
+	depends on BR2_PACKAGE_DBL_TEE
+	help
+	  Space-separated TA source dirs built into OP-TEE as early TAs,
+	  next to the DBL TAs, in every build variant. Each dir needs a
+	  user_ta.mk with a "user-ta-uuid := <uuid>" line and the usual
+	  OP-TEE TA files (sub.mk, user_ta_header_defines.h). The dir is
+	  copied to OP-TEE ta/<dir name>: ../dbl_include holds the DBL
+	  TA headers (dbl_key.h key derivation).
+
+	  Dir names must be unique and must not match a DBL TA dir.
+
+	  Example:
+	  "$(BR2_EXTERNAL_MY_PARENT_PATH)/ta/my_signer"

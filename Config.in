@@ -1,6 +1,30 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright 2026 Deadband Inc.
-source "$BR2_EXTERNAL_MYD_YF135_PATH/package/Config.in"
+source "$BR2_EXTERNAL_DBL_MP13X_PATH/package/Config.in"
+
+choice
+	prompt "STM32MP135 variant"
+	default BR2_PACKAGE_DBL_SOC_STM32MP135D
+	help
+	  Selects the OP-TEE device tree variant used for the build.
+	  (Kernel, U-Boot and TF-A device trees and the rootfs unchanged.)
+
+config BR2_PACKAGE_DBL_SOC_STM32MP135D
+	bool "STM32MP135D"
+	help
+	  135D does not support ROM secure boot or SAES.
+	  With BR2_PACKAGE_DBL_VERIFIED_BOOT the chain offers integrity only:
+	  root on the unit can rewrite the FSBL and FIP. OP-TEE derives secure
+	  storage and the unit and DeviceID from a common all-zero HUK.
+
+config BR2_PACKAGE_DBL_SOC_STM32MP135F
+	bool "STM32MP135F"
+	help
+	  135F supports ROM secure boot, SAES (HUK/hardware unique key) and PKA.
+	  OP-TEE enables SAES and PKA.
+	  FIPs built for 135F boot on 135D with broken OP-TEE secure storage.
+
+endchoice
 
 config BR2_PACKAGE_DBL_VERIFIED_BOOT
 	bool "DBL verified boot"
@@ -15,15 +39,29 @@ config BR2_PACKAGE_DBL_VERIFIED_BOOT
 	select BR2_PACKAGE_LIBGPIOD2_TOOLS
 	help
 	  Adds the verified-boot kernel and U-Boot config fragments on top
-	  of the image: configs/myd_yf135_verified.fragment pulls in
-	  board/myd-yf135/linux-verified.fragment and uboot-verified.fragment.
+	  of the image: configs/myc_yf135_verified.fragment pulls in
+	  board/myc-yf135/linux-verified.fragment and uboot-verified.fragment.
 
 	  Builds TF-A with Trusted Board Boot: fip.bin carries certificates
 	  signed with the insecure test key. TBB BL2 refuses unsigned FIPs.
 
 	  Builds DBL early TAs into OP-TEE (package/dbl-tee).
 
+	  Designed for STM32MP135F. On STM32MP135D verified-boot is integrity only
+	  (see BR2_PACKAGE_DBL_SOC_STM32MP135D).
+
 	  Set this in a parent fragment directly, not menuconfig.
+
+config BR2_PACKAGE_DBL_MANIFEST_PUBKEYS
+	string "Manifest signing public keys"
+	depends on BR2_PACKAGE_DBL_VERIFIED_BOOT
+	help
+	  Space-separated paths to X.509 certificates (.crt, RSA-3072).
+	  The unitkey TA signs FSBLs and TF-A certificates only for a
+	  manifest (image hashes of a release) signed by one of these keys.
+
+	  When empty, uses the insecure test key. See:
+	  (board/myc-yf135/insecure-test-key/README.md).
 
 config BR2_PACKAGE_DBL_FIT_PUBKEYS
 	string "FIT signing public keys"
@@ -35,24 +73,32 @@ config BR2_PACKAGE_DBL_FIT_PUBKEYS
 	  Signing key name = certificate file name without .crt.
 
 	  The build signs with the test key
-	  (board/myd-yf135/insecure-test-key/README.md). When empty,
+	  (board/myc-yf135/insecure-test-key/README.md). When empty,
 	  U-Boot accepts only that key. Re-sign images with a listed key
 	  using sign-rootimg.sh.
 
-config BR2_PACKAGE_DBL_CONSENT
-	bool "Consent/programmer build"
+config BR2_PACKAGE_DBL_SERVICE
+	bool "Programmer (service) build"
 	depends on BR2_PACKAGE_DBL_VERIFIED_BOOT
 	help
 	  Run U-Boot only when the boot pins select USB DFU boot.
 	  OP-TEE leaves the SOM EEPROM write-protect pin non-secure.
-	  The consent TA reports a consent build.
+	  The consent TA reports consent mode.
 
-config BR2_PACKAGE_DBL_CONSENT_BOOT
-	bool "Consent session build"
-	depends on BR2_PACKAGE_DBL_CONSENT
+	  U-Boot runs stm32prog for NAND programming or consent
+	  sessions (board/myc-yf135/uboot-env-consent.txt).
+
+config BR2_PACKAGE_DBL_SERVICE_FIP_IN_ROOTFS
+	bool "Service FIP in the rootfs"
+	depends on BR2_PACKAGE_DBL_VERIFIED_BOOT
+	depends on !BR2_PACKAGE_DBL_SERVICE
 	help
-	  U-Boot boots the factory rootfs instead of the USB programmer.
-	  OP-TEE includes the unitkey TA.
+	  Installs the programmer build's fip.bin and the consent
+	  script as /usr/share/dbl/fip-service.bin and consent.scr.
+	  `dbl-provision loader` then writes a unit consent loader from
+	  data on the unit.
+
+	  The build passes the FIP path as DBL_SERVICE_FIP Adds ~1.4 MB.
 
 config BR2_PACKAGE_DBL_NAND_LOCK
 	bool "Lock FSBLs and fip-factory in NAND"
@@ -61,8 +107,8 @@ config BR2_PACKAGE_DBL_NAND_LOCK
 	help
 	  U-Boot write-protects fsbl1, fsbl2 and fip-factory before
 	  Linux starts (uboot-env-nand-lock.txt). Only a power cycle
-	  removes the lock: USB DFU flashing after a reset without
-	  power-off fails on these partitions.
+	  removes the lock. Writes from Linux and USB DFU re-flashing
+	  after a reset fails on these partitions preventing overwrite.
 
 config BR2_PACKAGE_DBL_UBOOT_ENV_WRITEABLE
 	string "U-Boot env vars writable from flash"
@@ -89,7 +135,7 @@ config BR2_PACKAGE_DBL_RAUC_KEYRING
 	  installed as /etc/rauc/keyring.pem.
 
 	  When empty, the test certificate is installed
-	  (board/myd-yf135/insecure-test-key/README.md).
+	  (board/myc-yf135/insecure-test-key/README.md).
 
 config BR2_PACKAGE_DBL_OTP_WRITE
 	bool "OTP fuse writes from Linux and U-Boot"

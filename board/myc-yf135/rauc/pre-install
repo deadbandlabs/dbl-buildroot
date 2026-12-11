@@ -1,0 +1,78 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright 2026 Deadband Inc.
+# RAUC pre-install handler: refuses bundles that cannot install in the booted
+# mode, and rootfs bundles older than the booted slot.
+# Guards against accidental updates only, not strict.
+#
+# Usage: called by RAUC ([handlers] pre-install, rauc/system-verified.conf).
+#   Set DBL_ALLOW_DOWNGRADE=1 rauc install ... to allow an older bundle
+#
+# Consent session (dbl.consent=1): only fsbl and bootloader images. Factory
+# rootfs with /var in RAM loses RAUC slot state (rootfs), the downgrade guard
+# has no booted version, and /mnt/overlay is an empty tmpfs (artifacts).
+# Stock boot: no fsbl images (FSBL signing needs the service OP-TEE).
+#
+# Rootfs downgrade: versions compared with `sort -V`.
+# A missing version or version not starting with a digit is allowed.
+
+set -eu
+
+manifest="$RAUC_BUNDLE_MOUNT_POINT/manifest.raucm"
+
+# Image sections of the bundle: [image.<class>] -> <class>
+classes=$(sed -n 's/^\[image\.\([^]]*\)\]$/\1/p' "$manifest")
+
+consent=0
+grep -qw dbl.consent=1 /proc/cmdline && consent=1
+
+for c in $classes; do
+  case $consent:$c in
+    1:fsbl | 1:bootloader | 0:bootloader) ;;
+    0:fsbl)
+      echo "<< error fsbl image needs a consent session"
+      exit 1
+      ;;
+    1:*)
+      echo "<< error $c image cannot install in a consent session (factory rootfs, RAM state), reboot to stock"
+      exit 1
+      ;;
+  esac
+done
+
+# Without the hook RAUC would write the unsigned build BL2 to fsbl1
+# rauc bundle writes hook lists as `hooks=install;`
+if printf '%s\n' "$classes" | grep -qx fsbl &&
+  ! awk '/^\[/ { s = ($0 == "[image.fsbl]") } s && /^hooks=(.*;)?install(;.*)?$/ { f = 1 } END { exit !f }' "$manifest"; then
+  echo "<< error fsbl image without hooks=install"
+  exit 1
+fi
+
+printf '%s\n' "$classes" | grep -qx rootfs || exit 0
+
+new=$(awk '
+	/^\[/ { in_update = ($0 == "[update]"); next }
+	in_update && index($0, "version=") == 1 { print substr($0, 9); exit }
+' "$manifest")
+
+booted=$(rauc status --detailed --output-format=shell | tr -d "'" | awk -F= '
+	{ n = $1; sub(/.*_/, "", n) }
+	$1 == "RAUC_SYSTEM_BOOTED_BOOTNAME" { b = $2 }
+	$1 ~ /^RAUC_SLOT_BOOTNAME_[0-9]+$/ { bn[n] = $2 }
+	$1 ~ /^RAUC_SLOT_STATUS_BUNDLE_VERSION_[0-9]+$/ { v[n] = $2 }
+	END { for (n in bn) if (bn[n] == b) print v[n] }
+')
+
+case "$new" in [0-9]*) ;; *) exit 0 ;; esac
+case "$booted" in [0-9]*) ;; *) exit 0 ;; esac
+oldest=$(printf '%s\n%s\n' "$new" "$booted" | sort -V | head -n1)
+if [ "$new" = "$booted" ] || [ "$oldest" = "$booted" ]; then
+  exit 0
+fi
+
+if [ "${DBL_ALLOW_DOWNGRADE:-0}" = 1 ]; then
+  echo "downgrade $booted -> $new allowed by DBL_ALLOW_DOWNGRADE"
+  exit 0
+fi
+echo "<< error rootfs bundle $new is older than booted $booted, set DBL_ALLOW_DOWNGRADE=1 to install"
+exit 1

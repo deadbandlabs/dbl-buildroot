@@ -16,21 +16,21 @@
   self,
   cmake-compat,
   # Derivation name + defconfig + flashlayout. Defaults match the in-tree
-  # MYD-YF135 board so the submodule can dogfood mkProject; downstream repos
+  # MYC-YF135 board so the submodule can dogfood mkProject; downstream repos
   # override via lib.mkProject args.
-  projectName ? "myd-yf135",
-  defconfigName ? "myd_yf135_defconfig",
-  flashLayoutPath ? "board/myd-yf135/flashlayout.tsv",
+  projectName ? "myc-yf135",
+  defconfigName ? "myc_yf135_defconfig",
+  flashLayoutPath ? "board/myc-yf135/flashlayout.tsv",
   # Toolchain SDK derivation name
   # Parents that reuse this toolchain with their own projectName still substitute the same
   # store path for the CI-built SDK from cachix
-  toolchainName ? "myd-yf135-toolchain",
+  toolchainName ? "myc-yf135-toolchain",
   # Toolchain defconfig, its lockfile, and the external-toolchain description
   # Default to the submodule's files so parents reuse the cached SDK
   # override all (with toolchainName) to build a custom toolchain.
-  toolchainDefconfig ? (self + "/configs/myd_yf135_toolchain_defconfig"),
+  toolchainDefconfig ? (self + "/configs/myc_yf135_toolchain_defconfig"),
   toolchainLockfile ? (self + "/toolchain.lock"),
-  toolchainFragment ? (self + "/configs/myd_yf135_external_toolchain.fragment"),
+  toolchainFragment ? (self + "/configs/myc_yf135_external_toolchain.fragment"),
   # Additional BR2_EXTERNAL source trees (e.g. downstream overlay/).
   # Each entry is a path containing external.desc, external.mk, Config.in, etc.
   extraExternalSrcs ? [ ],
@@ -41,16 +41,13 @@
   # Merged via support/build/merge-defconfig.py.
   configFragment ? null,
   # Optional defconfig fragment merged last in the debug image only (`debug` output),
-  # after configs/myd_yf135_debug.fragment, like DBL_BR_FRAGMENT_DEBUG
+  # after configs/myc_yf135_debug.fragment, like DBL_BR_FRAGMENT_DEBUG
   # Must not add packages absent from `lockfile` (release config)
   configFragmentDebug ? null,
   certEnv ? "",
   # Optional programmer (USB DFU loader TF-A + FIP) defconfig fragment.
   # Bundled into $out/images as tf-a-programmer.stm32 / fip-programmer.bin.
   programmerFragment ? null,
-  # Optional consent session (USB DFU loaded, boots factory rootfs) fragment.
-  # Built only with programmerFragment; bundled as fip-consent.bin + consent.tsv.
-  consentFragment ? null,
   # Lockfile path used for source prefetch + lock generation
   # Parent repos override this via lib.nix's `lockfile` param
   # (paths resolve relative to the parent repo root)
@@ -115,8 +112,28 @@ let
   allExternalSrcs = [ buildExternalSrc ] ++ extraExternalSrcs;
   brExternalValue = pkgs.lib.concatStringsSep ":" allExternalSrcs;
 
-  # bundle-images.sh imported as its own store path to prevent including all support/ scripts
-  bundleImagesScript = self + "/support/build/bundle-images.sh";
+  # bundle-images.sh finds its helpers from its repo root (../..):
+  # manifest tools in support/verified-boot/, the test key and consent.cmd in board/
+  # Only those are imported, so other support/ changes keep the build cache
+  bundleImagesSrc = builtins.path {
+    name = "bundle-images";
+    path = self;
+    filter =
+      path: _type:
+      let
+        relPath = pkgs.lib.removePrefix (toString self + "/") (toString path);
+        wanted = [
+          "support/build/bundle-images.sh"
+          "support/verified-boot"
+          "board/myc-yf135/insecure-test-key"
+          "board/myc-yf135/consent.cmd"
+        ];
+      in
+      builtins.any (
+        w: relPath == w || pkgs.lib.hasPrefix (w + "/") relPath || pkgs.lib.hasPrefix (relPath + "/") w
+      ) wanted;
+  };
+  bundleImagesScript = bundleImagesSrc + "/support/build/bundle-images.sh";
 
   # Shared defconfig merger also used by Makefile build
   mergeDefconfigScript = self + "/support/build/merge-defconfig.py";
@@ -186,12 +203,13 @@ let
   ## Build (stage 2)
 
   baseDefconfig = self + "/configs/${defconfigName}";
-  verifiedFragment = self + "/configs/myd_yf135_verified.fragment";
-  debugFragment = self + "/configs/myd_yf135_debug.fragment";
+  verifiedFragment = self + "/configs/myc_yf135_verified.fragment";
+  debugFragment = self + "/configs/myc_yf135_debug.fragment";
 
-  # USB DFU loader variant (programmer, consent): TF-A + FIP only, in output-<name>
+  # USB DFU loader variant (programmer): TF-A + FIP only, in output-<name>
+  # extraFragments: after the loader fragment (debug image = configFragmentDebug, as the Makefile)
   buildLoaderVariant =
-    name: fragment:
+    name: fragment: extraFragments:
     let
       deltas = [
         verifiedFragment
@@ -199,6 +217,9 @@ let
       ++ (pkgs.lib.optional (configFragment != null) configFragment)
       ++ [
         (buildExternalSrc + "/${fragment}")
+      ]
+      ++ extraFragments
+      ++ [
         externalToolchainFragment
       ];
     in
@@ -277,9 +298,18 @@ let
   # `variantFragments` merge after configFragment in same order as Makefile's _MERGE_DELTAS
   # One lockfile feeds all variants, variant fragments must not select packages
   # missing from the release download set
+  # Programmer FIP for BR2_PACKAGE_DBL_SERVICE_FIP_IN_ROOTFS (buildLoaderVariant output)
+  serviceFipArg = pkgs.lib.optionalString (
+    programmerFragment != null
+  ) "DBL_SERVICE_FIP=$PWD/output-programmer/images/fip.bin";
+
   # Loaders build per variant (sharing would change release hash)
   mkImage =
-    { name, variantFragments }:
+    {
+      name,
+      variantFragments,
+      loaderFragments ? [ ],
+    }:
     pkgs.stdenv.mkDerivation {
       inherit name;
       src = buildroot;
@@ -320,27 +350,22 @@ let
 
         # Buildroot rejects host cmake >= 4.0 and bootstraps host-cmake instead
         # Presetting BR2_CMAKE skips that check (cmake-compat covers the 4.x breaks)
-        # Applies to the loader variants below too
+        # Applies to the loader variants too
         export BR2_CMAKE="${cmake-compat}/bin/cmake"
-
-        ${makeFHSEnv}/bin/make-with-fhs-env \
-          BR2_JLEVEL=$NIX_BUILD_CORES \
-          BR2_EXTERNAL=${brExternalValue}
-        ${makeFHSEnv}/bin/make-with-fhs-env \
-          BR2_JLEVEL=$NIX_BUILD_CORES \
-          BR2_EXTERNAL=${brExternalValue} \
-          sdk
       ''
+      # Build Programmer first, fip.bin can go into the rootfs (DBL_SERVICE_FIP)
       + pkgs.lib.optionalString (programmerFragment != null) (
-        buildLoaderVariant "programmer" programmerFragment
-        + pkgs.lib.optionalString (consentFragment != null) ''
-          # BR2_PACKAGE_DBL_CONSENT depends on verified boot
-          # Build runs in-tree (no O=). Buildroot writes .config to $PWD, not output/
-          if grep -q '^BR2_PACKAGE_DBL_VERIFIED_BOOT=y' .config; then
-          ${buildLoaderVariant "consent" consentFragment}
-          fi
-        ''
-      );
+        buildLoaderVariant "programmer" programmerFragment loaderFragments
+      )
+      + ''
+        ${makeFHSEnv}/bin/make-with-fhs-env \
+          BR2_JLEVEL=$NIX_BUILD_CORES \
+          BR2_EXTERNAL=${brExternalValue} ${serviceFipArg}
+        ${makeFHSEnv}/bin/make-with-fhs-env \
+          BR2_JLEVEL=$NIX_BUILD_CORES \
+          BR2_EXTERNAL=${brExternalValue} ${serviceFipArg} \
+          sdk
+      '';
 
       installPhase = ''
         mkdir -p $out/images $sdk
@@ -356,7 +381,7 @@ let
               $out/images \
               $PWD/output-programmer/images \
               ${buildExternalSrc}/${flashLayoutPath} \
-              $([ -d output-consent/images ] && echo "$PWD/output-consent/images")
+              $(grep -q '^BR2_PACKAGE_DBL_VERIFIED_BOOT=y' .config && echo "$PWD/output/host/bin")
           ''
         else
           ''
@@ -384,6 +409,7 @@ let
       debugFragment
       configFragmentDebug
     ];
+    loaderFragments = pkgs.lib.optional (configFragmentDebug != null) configFragmentDebug;
   };
 in
 {

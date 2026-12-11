@@ -1,0 +1,81 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright 2026 Deadband Inc.
+# Report boot health to /run/boot-state:
+#   BL33_STATE:   does running U-Boot (ver) match the version shipped with
+#                 this rootfs expected-bl33-version (OK) or BL2 walked to
+#                 the recovery fip-factory (FALLBACK)
+#   ROOTFS_STATE: booted an A/B slot (OK) or recovery rootfs_factory (FALLBACK).
+# Verified boot (dbl-bootid present):
+#   FSBL_STATE:   NAND fsbl1 + fsbl2 vs the EEPROM fsbl header
+#                   OK             both copies match, identical
+#                   DEGRADED       one copy bad
+#                   MISMATCH       neither copy matches
+#                   UNPROVISIONED  no EEPROM header
+#                 DEGRADED / MISMATCH after an FSBL update requires re-attempt
+#   FSBL_AUTH:    ROM FSBL authentication this boot
+#                   0 none, 1 failed, 2 ok
+set -eu
+
+want=$(cat /etc/firmware/expected-bl33-version 2>/dev/null || echo unknown)
+
+# ver format: "U-Boot <ver>-<build hash>[-dirty] (<date>)" -> "<hash>[-dirty]"
+got=$(fw_printenv -n ver 2>/dev/null |
+  sed -n 's/^U-Boot [^-]*-\([^ ]*\) .*/\1/p')
+[ -n "$got" ] || got=unknown
+
+# Compare the commit hash only (ignore -dirty if hash is same)
+if [ "${got%-dirty}" != unknown ] && [ "${got%-dirty}" = "${want%-dirty}" ]; then
+  bl33_state=OK
+else
+  bl33_state=FALLBACK
+fi
+
+# Active rootfs slot from the kernel cmdline (from RAUC)
+slot=$(sed -n 's/.*rauc\.slot=\([^ ]*\).*/\1/p' /proc/cmdline)
+[ -n "$slot" ] || slot=unknown
+case $slot in
+  A | B) rootfs_state=OK ;;
+  *) rootfs_state=FALLBACK ;;
+esac
+
+printf 'EXPECTED=%s\nRUNNING=%s\nBL33_STATE=%s\nROOTFS_SLOT=%s\nROOTFS_STATE=%s\n' \
+  "$want" "$got" "$bl33_state" "$slot" "$rootfs_state" >/run/boot-state
+
+command -v dbl-bootid >/dev/null || exit 0
+w=$(mktemp -d)
+trap 'rm -rf "$w"' EXIT
+
+# FSBL image of mtd $1 (header + image_length) to $w/$1, empty if no header
+fsbl() {
+  : >"$w/$1"
+  nanddump --quiet --bb=skipbad -l 512 -f "$w/hdr" "/dev/mtd/by-name/$1" 2>/dev/null || return 0
+  [ "$(head -c 4 "$w/hdr")" = STM2 ] || return 0
+  n=$(od -An -tu4 -j76 -N4 "$w/hdr" | tr -d ' ')
+  nanddump --quiet --bb=skipbad -l $((512 + n)) -f "$w/$1" "/dev/mtd/by-name/$1" 2>/dev/null || : >"$w/$1"
+}
+
+# Copy $1 matches EEPROM header
+ok() {
+  [ -s "$w/$1" ] && [ "$(head -c 512 "$w/$1" | sha256sum)" = "$(sha256sum <"$w/eeprom")" ]
+}
+
+dbl-bootid read header "$w/id" 2>/dev/null || : >"$w/id"
+if [ "$(head -c 5 "$w/id" | od -An -tx1 | tr -d ' ')" != 4442494402 ]; then
+  fsbl_state=UNPROVISIONED
+else
+  dbl-bootid read fsbl "$w/slot" || : >"$w/slot"
+  head -c 512 "$w/slot" >"$w/eeprom"
+  fsbl fsbl1
+  fsbl fsbl2
+  if ok fsbl1 && ok fsbl2 && cmp -s "$w/fsbl1" "$w/fsbl2"; then
+    fsbl_state=OK
+  elif ok fsbl1 || ok fsbl2; then
+    fsbl_state=DEGRADED
+  else
+    fsbl_state=MISMATCH
+  fi
+fi
+echo "FSBL_STATE=$fsbl_state" >>/run/boot-state
+# TAMP backup register 30 bits 23:20
+echo "FSBL_AUTH=$((($(devmem 0x5C00A178) >> 20) & 0xf))" >>/run/boot-state

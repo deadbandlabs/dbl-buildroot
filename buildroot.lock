@@ -17,13 +17,13 @@
       "https://sources.buildroot.net/acl-2.3.2.tar.xz"
     ]
   },
-  "arm-trusted-firmware-lts-v2.14.10.tar.gz": {
+  "arm-trusted-firmware-v2.16.0.tar.gz": {
     "algo": "sha256",
-    "checksum": "27ea020f37b253f2638fdeb1f16ce7f59bfecf955777fee2feeebe423bd7a929",
+    "checksum": "c6b64929bc41877f657699f054cb3ead81c546a1221b691e448e506665eec9dd",
     "uris": [
-      "https://github.com/ARM-software/arm-trusted-firmware/archive/lts-v2.14.10/arm-trusted-firmware-lts-v2.14.10.tar.gz",
-      "https://sources.buildroot.net/arm-trusted-firmware/arm-trusted-firmware-lts-v2.14.10.tar.gz",
-      "https://sources.buildroot.net/arm-trusted-firmware-lts-v2.14.10.tar.gz"
+      "https://github.com/ARM-software/arm-trusted-firmware/archive/v2.16.0/arm-trusted-firmware-v2.16.0.tar.gz",
+      "https://sources.buildroot.net/arm-trusted-firmware/arm-trusted-firmware-v2.16.0.tar.gz",
+      "https://sources.buildroot.net/arm-trusted-firmware-v2.16.0.tar.gz"
     ]
   },
   "attr-2.5.2.tar.xz": {
@@ -150,6 +150,15 @@
       "https://www.kernel.org/pub/software/utils/dtc/dtc-1.7.2.tar.xz",
       "https://sources.buildroot.net/dtc/dtc-1.7.2.tar.xz",
       "https://sources.buildroot.net/dtc-1.7.2.tar.xz"
+    ]
+  },
+  "dtc-1.8.1.tar.xz": {
+    "algo": "sha256",
+    "checksum": "23526015a6f1550e0541a53fe7acea1b5a11e3697cdf3a3bdc076abc38f6045d",
+    "uris": [
+      "https://www.kernel.org/pub/software/utils/dtc/dtc-1.8.1.tar.xz",
+      "https://sources.buildroot.net/dbl-tf-a-dtc/dtc-1.8.1.tar.xz",
+      "https://sources.buildroot.net/dtc-1.8.1.tar.xz"
     ]
   },
   "expat-2.8.4.tar.xz": {
@@ -314,13 +323,13 @@
       "https://sources.buildroot.net/libxcrypt-4.4.38.tar.xz"
     ]
   },
-  "linux-6.12.112.tar.xz": {
+  "linux-6.12.121.tar.xz": {
     "algo": "sha256",
-    "checksum": "164dc9d1f6c93c61a15e1f071c48379b467f2b17c469cce7223471968208ed03",
+    "checksum": "7b2d2012e6ec4014dd5c4762100e110bc48ee03852ca687afde8a21e85d62608",
     "uris": [
-      "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.12.112.tar.xz",
-      "https://sources.buildroot.net/linux/linux-6.12.112.tar.xz",
-      "https://sources.buildroot.net/linux-6.12.112.tar.xz"
+      "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.12.121.tar.xz",
+      "https://sources.buildroot.net/linux/linux-6.12.121.tar.xz",
+      "https://sources.buildroot.net/linux-6.12.121.tar.xz"
     ]
   },
   "lz4-1.10.0.tar.gz": {
@@ -395,22 +404,22 @@
       "https://sources.buildroot.net/openssl-3.5.8.tar.gz"
     ]
   },
-  "optee-client-4.3.0.tar.gz": {
+  "optee-client-4.11.0.tar.gz": {
     "algo": "sha256",
-    "checksum": "a9a91bdb433df795c87a6d15198effbd648e3671ae611f2a3f8b41229d61cce0",
+    "checksum": "64fda6c814fa527d3d8badb3340a70dbc1c914377826e0c43eb1e8f778e72082",
     "uris": [
-      "https://github.com/OP-TEE/optee_client/archive/4.3.0/optee-client-4.3.0.tar.gz",
-      "https://sources.buildroot.net/optee-client/optee-client-4.3.0.tar.gz",
-      "https://sources.buildroot.net/optee-client-4.3.0.tar.gz"
+      "https://github.com/OP-TEE/optee_client/archive/4.11.0/optee-client-4.11.0.tar.gz",
+      "https://sources.buildroot.net/optee-client/optee-client-4.11.0.tar.gz",
+      "https://sources.buildroot.net/optee-client-4.11.0.tar.gz"
     ]
   },
-  "optee-os-4.3.0.tar.gz": {
+  "optee-os-4.11.0.tar.gz": {
     "algo": "sha256",
-    "checksum": "390b271905c828d6def9fa6a77bbaa425f3b434d733c8eb18f582ccbc6896096",
+    "checksum": "e357633822c5382adbbb3c62781eb362afd8260599a5ce158a243ead74beee8e",
     "uris": [
-      "https://github.com/OP-TEE/optee_os/archive/4.3.0/optee-os-4.3.0.tar.gz",
-      "https://sources.buildroot.net/optee-os/optee-os-4.3.0.tar.gz",
-      "https://sources.buildroot.net/optee-os-4.3.0.tar.gz"
+      "https://github.com/OP-TEE/optee_os/archive/4.11.0/optee-os-4.11.0.tar.gz",
+      "https://sources.buildroot.net/optee-os/optee-os-4.11.0.tar.gz",
+      "https://sources.buildroot.net/optee-os-4.11.0.tar.gz"
     ]
   },
   "packaging-24.2.tar.gz": {

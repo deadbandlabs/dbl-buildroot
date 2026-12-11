@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: (GPL-2.0-or-later OR BSD-3-Clause)
+// Copyright 2026 Deadband Inc.
+/*
+ * OP-TEE DTS for DBL MYC-YF135 with STM32MP135F (BR2_PACKAGE_DBL_SOC_STM32MP135F)
+ *
+ * SAES provides the HUK (DHUK). Note: OP-TEE < 4.4 never selected DHUK
+ * and derived from a zero AES key instead. PKA and CRYP remain off, all
+ * DBL TAs perform ECDSA in software via mbedTLS.
+ */
+
+#include "stm32mp135-myc-yf135-optee.dts"
+#include "stm32mp13xf.dtsi"
+
+&saes {
+	status = "okay";
+};

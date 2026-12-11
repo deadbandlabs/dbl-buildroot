@@ -38,7 +38,7 @@ TEE_Result TA_InvokeCommandEntryPoint(void *sess_ctx __unused, uint32_t cmd,
 					   TEE_PARAM_TYPE_NONE))
 		return TEE_ERROR_BAD_PARAMETERS;
 
-#ifdef DBL_CONSENT
+#ifdef DBL_SERVICE
 	params[0].value.a = DBL_MODE_CONSENT;
 #else
 	params[0].value.a = DBL_MODE_STOCK;

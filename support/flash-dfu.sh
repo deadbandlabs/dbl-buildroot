@@ -5,7 +5,9 @@
 # Flash a board in USB DFU mode with dfu-util,
 # with bundle-images.sh generated images/flashlayout.tsv
 #
-# USAGE: flash-dfu <flashlayout.tsv>
+# USAGE: flash-dfu <flashlayout.tsv> [<script.scr>]
+#   script.scr: U-Boot script (mkimage -T script) sent to stm32prog in place
+#   of the layout, with a RAM-only layout (e.g. consent.tsv + consent.scr)
 # /ENDUSAGE
 set -eu
 
@@ -14,7 +16,17 @@ usage() {
   exit 2
 }
 
-[ "$#" -eq 1 ] || usage
+fail() {
+  echo "flash-dfu: $*" >&2
+  exit 1
+}
+
+[ "$#" -eq 1 ] || [ "$#" -eq 2 ] || usage
+script=
+if [ "$#" -eq 2 ]; then
+  [ -f "$2" ] || fail "$2 not found"
+  script=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
+fi
 cd "$(dirname "$1")"
 layout=$(basename "$1")
 
@@ -35,7 +47,8 @@ next() {
 # dfu-util has no GetPhase (ST AN5275), a fixed order is used:
 #   1. ROM loads the FSBL (id 0x01) to RAM
 #   2. TF-A loads the FIP (id 0x03) to RAM
-#   3. FIP U-Boot stm32prog loads the remaining entries from flashlayout.tsv
+#   3. FIP U-Boot stm32prog loads the remaining entries from flashlayout.tsv,
+#      or runs the script and returns to bootcmd
 ram_img() {
   awk -F'\t' -v id="$1" '$2 == id && $5 == "none" { print $7 }' "$layout"
 }
@@ -48,6 +61,17 @@ dfu -a 0 -D "$(ram_img 0x01)"
 next
 say "FIP -> RAM: $(ram_img 0x03)"
 dfu -a 0 -D "$(ram_img 0x03)"
+
+if [ -n "$script" ]; then
+  [ -z "$parts" ] || fail ".scr script must use a RAM-only layout"
+  next
+  say "script -> stm32prog: $script"
+  dfu -a 0 -D "$script"
+  # On detach U-Boot exits stm32prog and runs the script, do not wait
+  dfu-util -d 0483:df11 -a 0 -e </dev/null
+  say "script sent"
+  exit 0
+fi
 
 # For RAM-only images: detach without waiting for the DFU device
 if [ -z "$parts" ]; then

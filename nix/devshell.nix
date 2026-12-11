@@ -25,11 +25,16 @@ let
     text = builtins.readFile ../support/flash-dfu.sh;
   };
 
-  stm32Sign = pkgs.writeShellApplication {
-    name = "stm32-sign";
-    runtimeInputs = [ pkgs.openssl ];
-    text = ''exec ${pkgs.python3}/bin/python3 ${../support/stm32-sign.py} "$@"'';
-  };
+  stm32Sign =
+    let
+      python = pkgs.python3.withPackages (p: [ p.cryptography ]);
+    in
+    pkgs.writeShellApplication {
+      name = "stm32-sign";
+      runtimeInputs = [ pkgs.openssl ];
+      # Whole directory: stm32_sign.py imports dbl_asn1.py
+      text = ''exec ${python}/bin/python3 ${../support/verified-boot}/stm32_sign.py "$@"'';
+    };
 
   brShellHook = ''
     export BUILDROOT_SRC="${buildroot}"
@@ -140,7 +145,7 @@ in
         ++ [
           # flash-dfu: flash a board over USB DFU (support/flash-dfu.sh)
           flashDfu
-          # stm32-sign: sign STM32MP13 FSBL headers (support/stm32-sign.py)
+          # stm32-sign: sign STM32MP13 FSBL headers (support/verified-boot/stm32_sign.py)
           stm32Sign
 
           # act: run GitHub Actions workflows locally (via podman rootless)
@@ -154,7 +159,7 @@ in
       shellHook = brShellArgs.shellHook + ''
         echo "DBL buildroot development shell"
         echo "  Buildroot: 2025.02 LTS"
-        echo "  Target:    STM32MP135D (MYD-YF135-256N-256D)"
+        echo "  Target:    STM32MP135 (MYC-YF135)"
         echo ""
         echo "Common commands:"
         echo "  make                  # release image"

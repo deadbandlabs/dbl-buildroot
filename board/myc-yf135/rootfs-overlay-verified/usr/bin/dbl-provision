@@ -1,0 +1,606 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright 2026 Deadband Inc.
+# dbl-provision: per-unit provisioning on-device
+#
+# Write steps need a consent session (service OP-TEE) for EEPROM and OTP
+# writes and FSBL signing. sign-fsbl also runs in a non-consent boot.
+#
+# Inputs are read from a NAND full flash: fsbl1 (shared build BL2), fip-active,
+# fip-factory (build FIPs), manifest (release manifest.blob at offset 0).
+#
+# USAGE:
+#   dbl-provision sign             unit-sign FSBL (slot 0, version 0) + both FIPs,
+#                                  write fsbl2, fsbl1, fip-active, fip-factory and the
+#                                  EEPROM header/unit/fsbl/set slots (prev slots erased)
+#   dbl-provision deviceid-pubkey  DeviceID public key (hex) for the CA
+#   dbl-provision deviceid-write SLOT
+#                                  write the 128-byte deviceid slot (dbl_deviceid.py issue)
+#   dbl-provision recovery-pack OUT
+#                                  recovery pack: EEPROM 0x100-0xfff (dbl-bootid dump)
+#   dbl-provision pkhth            PKHTH of the fsbl1 key table (hex)
+#   dbl-provision fuse-pkhth PKHTH fuse OTP 24-31 = PKHTH of the fsbl1 table
+#   dbl-provision verify           checks the provisioned state (also in stock):
+#                                  ROM auth, PKHTH, FSBL, FIP certificates, EEPROM
+#   dbl-provision close PKHTH      close the device (OTP word 0), after checks
+#                                  PKHTH: expected value (64 hex, from pkhth),
+#                                  refused if it differs from the unit's
+#   dbl-provision install-fip FIP MANIFEST
+#                                  OTA (RAUC hook, stock boot): unit-sign release FIP
+#                                  for MANIFEST, write fip-active and manifest. Unprovisioned
+#                                  unit (no unit-signed FIP on NAND): FIP written as is
+#   dbl-provision update-fsbl BL2 MANIFEST
+#                                  FSBL update (RAUC hook, consent session): unit-sign
+#                                  release BL2 for MANIFEST, EEPROM fsbl/set -> prev +
+#                                  new, then fsbl2, fsbl1. Safe to rerun
+#   dbl-provision sign-fsbl BL2 OUT
+#                                  takeover, sign owner BL2 with slot 0, version 0,
+#                                  write the signed FSBL to OUT (DFU/NAND ready).
+#                                  Button press required in non-consent boot.
+#   dbl-provision loader OUT
+#                                  consent loader tar for flash-dfu.sh: fsbl1 +
+#                                  /usr/share/dbl/fip-service.bin with unit certs
+#                                  for the manifest partition, consent.tsv, consent.scr
+# /ENDUSAGE
+#
+# Writes verified by readback, steps may be rerun. Fusing refuses mismatched existing values.
+
+set -eu
+
+usage() {
+  sed -n '/^# \/ENDUSAGE/q; /^# USAGE:/,$s/^# \{0,1\}//p' "$0" >&2
+  exit 2
+}
+
+fail() {
+  echo "dbl-provision: $*" >&2
+  exit 1
+}
+
+say() {
+  echo "dbl-provision: $*"
+}
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+OTP=/sys/bus/nvmem/devices/stm32-romem0/nvmem
+MTD=/dev/mtd/by-name
+# Shared signing parameters: slot 0, image_version 0 (OTP counter untouched)
+SLOT=0
+VERSION=0
+# TAMP backup register 30: boot mode, bits 23:20 = ROM FSBL auth (2 = ok)
+BOOT_MODE=0x5C00A178
+# STM32MP13 closed device: OTP word 0 = 0x3f (U-Boot stm32key)
+CLOSED=0000003f
+# PKHTH prefixes of known public unitkey slot tables (all-zero HUK):
+#   030fda68  no SAES, HMAC-SHA256(HUK, u32le 3 || c) (STM32MP135D, F without &saes)
+#   4d91d876  SAES with all-zero AES key (F, OP-TEE < 4.4 KEYSEL bug)
+#   c = TA UUID (TEE_UUID layout) || "dbl-unitkey-v1" || slot || counter (dbl_key.h)
+ZERO_HUK_PKHTH="030fda68 4d91d876"
+# P-256 SubjectPublicKeyInfo header (hex). In a template v1 root cert the first
+# P-256 key is the subject key, which is also the signer (self-signed)
+SPKI_P256=3059301306072a8648ce3d020106082a8648ce3d03010703420004
+# FIP image: manifest offset of its hash (struct dbl_manifest, stock kind)
+MANIFEST_STOCK="fw-config:44 tos-fw:76 tos-fw-extra1:108 nt-fw:172"
+MANIFEST_SERVICE="fw-config:44 tos-fw:204 tos-fw-extra1:236 nt-fw:300"
+
+hexs() {
+  xxd -p "$1" | tr -d '\n'
+}
+
+# Reads $2 bytes of mtd $1 to file $3
+mtd_read() {
+  nanddump --quiet --bb=skipbad -l "$2" -f "$3" "$MTD/$1"
+}
+
+mtd_size() {
+  cat "/sys/class/mtd/$(basename "$(readlink -f "$MTD/$1")")/size"
+}
+
+# Writes file $2 to mtd $1, reads back
+mtd_write() {
+  len=$(wc -c <"$2")
+  [ "$len" -le "$(mtd_size "$1")" ] || fail "$2 larger than $1"
+  flash_erase --quiet "$MTD/$1" 0 0
+  nandwrite --pad --quiet "$MTD/$1" "$2"
+  mtd_read "$1" "$len" "$work/rb"
+  cmp -s -n "$len" "$2" "$work/rb" || fail "$1 read-back mismatch"
+  say "$1 written ($len bytes)"
+}
+
+# OTP word $1 (count $2) as big-endian hex words, from shadow
+otp_words() {
+  dd if="$OTP" bs=4 skip="$1" count="${2:-1}" 2>/dev/null | od -An -v -tx4 | tr -s ' \n' ' ' |
+    sed 's/^ //; s/ $//'
+}
+
+mode() {
+  dbl-tee mode
+}
+
+need_consent() {
+  [ "$(mode)" = consent ] || fail "$1 needs a consent session"
+}
+
+# FSBL image (signed or not) from mtd $1 to file $2: header + image_length
+fsbl_read() {
+  mtd_read "$1" 512 "$work/hdr"
+  [ "$(head -c 4 "$work/hdr")" = STM2 ] || fail "$1: no STM32 header"
+  n=$(od -An -tu4 -j76 -N4 "$work/hdr" | tr -d ' ')
+  mtd_read "$1" $((512 + n)) "$2"
+}
+
+# Key table hash of signed FSBL $1 (header v2, auth ext at 0x80):
+# SHA-256 over 8 pk_hashes at 0xd4
+table_hash() {
+  dd if="$1" bs=1 skip=212 count=256 2>/dev/null | sha256sum | cut -d' ' -f1
+}
+
+# FSBL $1 signed by this unit: auth flag, pk_idx key == slot key, table ==
+# unit's 8 slot keys (ECDSA is randomised, no re-sign compare, compare
+# header key + table hashes recomputed from TA pubkeys)
+fsbl_is_unit() {
+  [ "$(od -An -tx4 -j100 -N4 "$1" | tr -d ' ')" != 80000000 ] || return 1
+  idx=$(od -An -tu4 -j136 -N4 "$1" | tr -d ' ')
+  dbl-tee unitkey-pubkeys >"$work/slots"
+  [ "$(dd if="$1" bs=1 skip=148 count=64 2>/dev/null | xxd -p | tr -d '\n')" = \
+    "$(sed -n "$((idx + 1))p" "$work/slots")" ] || return 1
+  : >"$work/pkh"
+  while read -r k; do
+    printf '01000000%s' "$k" | xxd -r -p | sha256sum | cut -d' ' -f1 | xxd -r -p >>"$work/pkh"
+  done <"$work/slots"
+  [ "$(dd if="$1" bs=1 skip=212 count=256 2>/dev/null | sha256sum)" = "$(sha256sum <"$work/pkh")" ]
+}
+
+zero_huk_check() {
+  h=$(table_hash "$1" | cut -c1-8)
+  for z in $ZERO_HUK_PKHTH; do
+    [ "$h" != "$z" ] || fail "unit keys are a known zero-HUK key set ($h): no hardware SAES key"
+  done
+}
+
+manifest() {
+  mtd_read manifest 748 "$work/manifest.blob"
+  [ "$(head -c 4 "$work/manifest.blob")" = DBLM ] || fail "no manifest in manifest partition"
+}
+
+# SHA-256 of the manifest in $work/manifest.blob (hex), identifies the release
+manifest_hash() {
+  head -c 364 "$work/manifest.blob" | sha256sum | cut -d' ' -f1
+}
+
+# EEPROM set slot (hex): manifest hash, then the set cert signatures in $work/c
+set_sigs() {
+  printf %s "$(manifest_hash)"
+  for s in tkc-stock tkc-service cfg-stock tos-stock nt-stock tos-service nt-service; do
+    cat "$work/c/$s.rs"
+  done
+}
+
+# Manifest field at byte offset $1, 32 bytes, hex
+mfield() {
+  dd if="$work/manifest.blob" bs=1 skip="$1" count=32 2>/dev/null | xxd -p | tr -d '\n'
+}
+
+# One unit-signed TF-A cert: type $1, world $2, slot $3, manifest $4 (or -).
+# Writes $work/c/$1-$2.der and .rs (signature hex, the EEPROM stores it)
+sign_cert() {
+  dbl-tee sign-cert "$1" "$2" "$3" "$4" "$work/c/$1-$2.der" >"$work/c/$1-$2.rs" ||
+    fail "unitkey TA refused $1 $2 (manifest not trusted or not for this build?)"
+}
+
+# Unit-signs FIP $1 for FIP kind $2 (stock|service) with slot $4 into $3
+sign_fip() {
+  rm -rf "$work/c"
+  mkdir "$work/c"
+  args=
+  for c in tkc:trusted-key-cert cfg:stm32mp-cfg-cert tos-key:tos-fw-key-cert \
+    nt-key:nt-fw-key-cert tos:tos-fw-cert nt:nt-fw-cert; do
+    sign_cert "${c%%:*}" "$2" "$4" "$work/manifest.blob"
+    args="$args --${c#*:} $work/c/${c%%:*}-$2.der"
+  done
+  # shellcheck disable=SC2086
+  fiptool update $args --out "$3" "$1" >/dev/null
+}
+
+# Service FIP certs (W_c) signed with slot $1, added to $work/c after sign_fip
+#   tkc, tos, nt     for the manifest (EEPROM set slot)
+#   tos-key, nt-key  release independent (EEPROM unit slot)
+sign_service() {
+  for t in tkc tos nt; do
+    sign_cert "$t" service "$1" "$work/manifest.blob"
+  done
+  for t in tos-key nt-key; do
+    sign_cert "$t" service "$1" -
+  done
+}
+
+# EEPROM set slot certs for the manifest, signed with slot $1, into $work/c
+# (no FIP written)
+sign_set() {
+  rm -rf "$work/c"
+  mkdir "$work/c"
+  for t in tkc cfg tos nt; do
+    sign_cert "$t" stock "$1" "$work/manifest.blob"
+  done
+  for t in tkc tos nt; do
+    sign_cert "$t" service "$1" "$work/manifest.blob"
+  done
+}
+
+# u32 LE at offset $2 of file $1
+u32() {
+  od -An -tu4 -j"$2" -N4 "$1" | tr -d ' '
+}
+
+# Slot index (0-7) whose key signed the trusted key cert of FIP file $1, or
+# nothing (build/test-key FIP, unreadable)
+fip_slot() {
+  rm -rf "$work/u"
+  mkdir "$work/u"
+  fiptool unpack --force --out "$work/u" "$1" >/dev/null 2>&1 || return 0
+  [ -s "$work/u/trusted-key-cert.bin" ] || return 0
+  k=$(hexs "$work/u/trusted-key-cert.bin" | grep -o "${SPKI_P256}[0-9a-f]\{128\}" |
+    head -n1 | cut -c$((${#SPKI_P256} + 1))-)
+  [ -n "$k" ] || return 0
+  dbl-tee unitkey-pubkeys | awk -v k="$k" '$0 == k { print NR - 1; exit }'
+}
+
+eeprom_write() {
+  printf %s "$2" | xxd -r -p >"$work/slot"
+  dbl-bootid write "$1" "$work/slot"
+  say "EEPROM $1 written"
+}
+
+cmd_sign() {
+  need_consent sign
+  manifest
+  dbl-tee unitkey-pubkeys >/dev/null || fail "unitkey TA not available"
+
+  # 1. FSBL: build BL2 from fsbl1, signed with slot 0
+  fsbl_read fsbl1 "$work/fsbl-in"
+  if fsbl_is_unit "$work/fsbl-in"; then
+    say "fsbl1 already unit-signed"
+    cp "$work/fsbl-in" "$work/fsbl"
+  else
+    dbl-tee sign-fsbl "$SLOT" "$VERSION" "$work/fsbl-in" "$work/fsbl" || fail "sign-fsbl failed"
+  fi
+  fsbl_is_unit "$work/fsbl" || fail "signed FSBL does not carry this unit's key table"
+  zero_huk_check "$work/fsbl"
+  mtd_write fsbl2 "$work/fsbl"
+  mtd_write fsbl1 "$work/fsbl"
+
+  # 2. FIPs: stock FIP from fip-active (build), service certs signed for the set
+  mtd_read fip-active "$(mtd_size fip-active)" "$work/fip-in"
+  sign_fip "$work/fip-in" stock "$work/fip.bin" "$SLOT"
+  mtd_write fip-factory "$work/fip.bin"
+  mtd_write fip-active "$work/fip.bin"
+  sign_service "$SLOT"
+
+  # 3. EEPROM (layout v2, board/myc-yf135/dbl-bootid.toml)
+  unit=$(dbl-tee world-pubkeys | tr -d '\n')
+  for c in tos-key-stock nt-key-stock tos-key-service nt-key-service; do
+    unit=$unit$(cat "$work/c/$c.rs")
+  done
+  eeprom_write header "$(printf DBID | xxd -p)02"
+  eeprom_write unit "$unit"
+  eeprom_write fsbl "$(head -c 512 "$work/fsbl" | xxd -p | tr -d '\n')"
+  eeprom_write set "$(set_sigs)"
+  dbl-bootid erase fsbl-prev
+  dbl-bootid erase set-prev
+  say "signed; PKHTH $(table_hash "$work/fsbl")"
+}
+
+cmd_deviceid_write() {
+  need_consent deviceid-write
+  [ "$(wc -c <"$1")" -eq 128 ] || fail "$1: deviceid slot is 128 bytes"
+  dbl-bootid write deviceid "$1"
+  say "EEPROM deviceid written"
+}
+
+cmd_recovery_pack() {
+  dbl-bootid dump "$1"
+  say "recovery pack: $(sha256sum "$1" | cut -d' ' -f1)"
+}
+
+cmd_pkhth() {
+  fsbl_read fsbl1 "$work/fsbl"
+  fsbl_is_unit "$work/fsbl" || fail "fsbl1 is not signed by this unit"
+  table_hash "$work/fsbl"
+}
+
+# Expected PKHTH given by the host (fuse-pkhth, close), must be 64 lowercase hex
+pkhth_arg() {
+  case $1 in
+    *[!0-9a-f]*) usage ;;
+  esac
+  [ ${#1} -eq 64 ] || usage
+}
+
+cmd_fuse_pkhth() {
+  need_consent fuse-pkhth
+  want=$(cmd_pkhth)
+  [ "$want" = "$1" ] || fail "fsbl1 table PKHTH $want, expected $1"
+  zero_huk_check "$work/fsbl"
+  # Linux reads OTP words 0-31 from shadow registers, loaded from the fuses at
+  # reset. A write shows up only after the next reboot
+  have=$(otp_words 24 8 | tr -d ' ')
+  [ "${#have}" -eq 64 ] || fail "OTP words 24-31 read as '$have', requires 64 hex digits"
+  if [ "$have" = "$want" ]; then
+    say "PKHTH already fused"
+    return 0
+  fi
+  # Fuse bits can only be set, never cleared. Bits already set must all be part
+  # of the wanted value (an interrupted write), then the rest can be added
+  i=0
+  while [ $i -lt 64 ]; do
+    h=0x$(echo "$have" | cut -c$((i + 1))-$((i + 8)))
+    w=0x$(echo "$want" | cut -c$((i + 1))-$((i + 8)))
+    [ $((h & ~w)) = 0 ] || fail "PKHTH already holds $have"
+    i=$((i + 8))
+  done
+  # Each OTP word holds 4 hash bytes, first byte most significant (as U-Boot
+  # stm32key). nvmem stores words little endian, so each word's bytes are reversed
+  printf '%s\n' "$want" | fold -w 8 | sed 's/\(..\)\(..\)\(..\)\(..\)/\4\3\2\1/' |
+    xxd -r -p >"$work/pkhth.bin"
+  [ "$(wc -c <"$work/pkhth.bin")" = 32 ] || fail "PKHTH words: $(wc -c <"$work/pkhth.bin") bytes, want 32"
+  dd if="$work/pkhth.bin" of="$OTP" bs=4 seek=24 conv=notrunc 2>/dev/null ||
+    fail "OTP write failed (service OP-TEE? BSEC write?)"
+  # Reading back now would show the old shadow value, verify checks after reboot
+  say "PKHTH fused $want, reboot and run verify"
+}
+
+auth() {
+  echo $((($(devmem "$BOOT_MODE") >> 20) & 0xf))
+}
+
+cmd_verify() {
+  bad=0
+  fsbl_read fsbl1 "$work/f1"
+  fsbl_read fsbl2 "$work/f2"
+  pkhth=$(table_hash "$work/f1")
+  ok() { say "ok   $*"; }
+  no() {
+    say "FAIL $*"
+    bad=1
+  }
+  if fsbl_is_unit "$work/f1"; then ok "fsbl1 unit-signed"; else no "fsbl1 not unit-signed"; fi
+  if cmp -s "$work/f1" "$work/f2"; then ok "fsbl2 = fsbl1"; else no "fsbl2 differs from fsbl1"; fi
+  have=$(otp_words 24 8 | tr -d ' ')
+  if [ "$have" = "$pkhth" ]; then ok "PKHTH fused = fsbl1 table"; else no "PKHTH $have, fsbl1 table $pkhth"; fi
+  a=$(auth)
+  if [ "$a" = 2 ]; then ok "ROM authenticated the FSBL"; else no "ROM FSBL auth status $a (2 = ok)"; fi
+  for part in fip-active fip-factory; do
+    mtd_read "$part" "$(mtd_size "$part")" "$work/fip"
+    if [ "$(fip_slot "$work/fip")" = "$SLOT" ]; then
+      ok "$part TKC signed by slot $SLOT"
+    else
+      no "$part TKC not signed by slot $SLOT"
+    fi
+  done
+  dbl-bootid dump "$work/eeprom"
+  e=$(dd if="$work/eeprom" bs=1 count=5 2>/dev/null | xxd -p)
+  if [ "$e" = "$(printf DBID | xxd -p)02" ]; then ok "EEPROM header v2"; else no "EEPROM header $e"; fi
+  if [ "$(dd if="$work/eeprom" bs=1 skip=$((0x220)) count=512 2>/dev/null | sha256sum)" = \
+    "$(head -c 512 "$work/f1" | sha256sum)" ]; then ok "EEPROM fsbl = fsbl1 header"; else no "EEPROM fsbl differs from fsbl1"; fi
+  if [ "$(dd if="$work/eeprom" bs=1 skip=$((0x20)) count=128 2>/dev/null | xxd -p | tr -d '\n')" = \
+    "$(dbl-tee world-pubkeys | tr -d '\n')" ]; then ok "EEPROM world keys = TA"; else no "EEPROM world keys differ from TA"; fi
+  if [ "$(dd if="$work/eeprom" bs=1 skip=$((0x1a0)) count=1 2>/dev/null | xxd -p)" != ff ]; then
+    ok "EEPROM deviceid present"
+  else
+    no "EEPROM deviceid empty"
+  fi
+  w0=$(otp_words 0)
+  say "OTP word 0 $w0$([ "$w0" = "$CLOSED" ] && echo ' (closed)')"
+  [ "$bad" = 0 ] || fail "verify failed"
+  say "verify ok"
+}
+
+cmd_close() {
+  need_consent close
+  have=$(otp_words 24 8 | tr -d ' ')
+  [ "$have" = "$1" ] || fail "fused PKHTH $have, expected $1"
+  [ "$(otp_words 0)" != "$CLOSED" ] || {
+    say "already closed"
+    return 0
+  }
+  # Part number must be STM32MP13 F (RPN, OTP word 1 low 12 bits = 0x800)
+  # Closing D/A parts = permanent boot failure
+  rpn=$(otp_words 1)
+  [ "${#rpn}" -eq 8 ] || fail "OTP word 1 read as '$rpn', requires 8 hex digits"
+  [ "$(printf '%03x' $((0x$rpn & 0xfff)))" = 800 ] || fail "not an STM32MP13xF (OTP word 1 $rpn)"
+  # Proven chain (PKHTH = fsbl1 table, ROM accepted this boot's FSBL)
+  [ "$have" = "$(cmd_pkhth)" ] || fail "PKHTH not fused or not the fsbl1 table"
+  [ "$(auth)" = 2 ] || fail "ROM did not authenticate this boot's FSBL (status $(auth))"
+  printf '3f000000' | xxd -r -p | dd of="$OTP" bs=4 seek=0 conv=notrunc 2>/dev/null ||
+    fail "OTP write failed"
+  say "closed (OTP word 0 = $CLOSED), reboot and run verify"
+}
+
+# Sets $slot from the EEPROM fsbl header, which survives an interrupted fsbl1
+# write. Raw slot in $work/cur
+cur_slot() {
+  dbl-bootid read fsbl "$work/cur"
+  head -c 512 "$work/cur" >"$work/cur-hdr"
+  [ "$(head -c 4 "$work/cur-hdr")" = STM2 ] ||
+    fail "no FSBL header in the EEPROM, unit not provisioned (run dbl-provision sign)"
+  fsbl_is_unit "$work/cur-hdr" ||
+    fail "EEPROM FSBL header is not signed by this unit's keys, run dbl-provision sign to rewrite from fsbl1"
+  slot=$(u32 "$work/cur-hdr" 136)
+}
+
+# Release BL2 $1 for manifest blob $2 (consent session, RAUC hook)
+# Order keeps NAND bootable: EEPROM (old set -> prev, new set), fsbl2, fsbl1
+cmd_update_fsbl() {
+  need_consent update-fsbl
+  [ -s "$2" ] || fail "no manifest.blob for $1"
+  cp "$2" "$work/manifest.blob"
+  [ "$(head -c 4 "$work/manifest.blob")" = DBLM ] || fail "$2: not a manifest"
+  # SIGN_FSBL is ungated (takeover): catch a BL2 not from this release
+  [ "$(head -c 4 "$1")" = STM2 ] || fail "$1: no STM32 header"
+  [ "$(tail -c +$((129 + $(u32 "$1" 104))) "$1" | head -c "$(u32 "$1" 76)" | sha256sum | cut -d' ' -f1)" = \
+    "$(mfield 12)" ] || fail "$1 payload differs from the manifest BL2 hash"
+  [ "$(u32 "$work/manifest.blob" 8)" = "$VERSION" ] ||
+    fail "manifest BL2 version $(u32 "$work/manifest.blob" 8), only $VERSION supported"
+
+  # Torn EEPROM fsbl slot makes cur_slot fail. `sign` rewrites it from fsbl1 and
+  # erases the prev set
+  cur_slot
+
+  dbl-tee sign-fsbl "$slot" "$VERSION" "$1" "$work/fsbl" || fail "sign-fsbl failed"
+  fsbl_is_unit "$work/fsbl" || fail "signed FSBL does not carry this unit's key table"
+  zero_huk_check "$work/fsbl"
+  sign_set "$slot"
+
+  # EEPROM set already for this release (rerun)
+  # keep prev for the old release's rescue pair
+  dbl-bootid read set "$work/cur-set"
+  if [ "$(head -c 32 "$work/cur-set" | xxd -p | tr -d '\n')" = "$(manifest_hash)" ]; then
+    say "EEPROM set is this release already, prev kept"
+  else
+    dbl-bootid write fsbl-prev "$work/cur"
+    dbl-bootid write set-prev "$work/cur-set"
+    say "EEPROM fsbl, set -> fsbl-prev, set-prev"
+  fi
+  eeprom_write fsbl "$(head -c 512 "$work/fsbl" | xxd -p | tr -d '\n')"
+  eeprom_write set "$(set_sigs)"
+  mtd_write fsbl2 "$work/fsbl"
+  mtd_write fsbl1 "$work/fsbl"
+  say "FSBL updated (slot $slot), takes effect next boot"
+}
+
+# Owner takeover. Signs owner BL2 $1 with the current slot and writes the
+# signed FSBL to $2. The unit is not changed.
+# Slot and version are fixed. A higher slot revokes the lower ones, a higher
+# version raises CFG4 (either stops recovery using DBL factory FSBLs).
+# Stock TA allows only slot 0, version 0, and waits for a button press
+cmd_sign_fsbl() {
+  [ "$(head -c 4 "$1")" = STM2 ] || fail "$1 is not an STM32 image (no STM2 header)"
+  cur_slot
+  [ "$(mode)" = consent ] || say "press the button within 30 seconds"
+  dbl-tee sign-fsbl "$slot" "$VERSION" "$1" "$work/fsbl" 2>"$work/err" || {
+    case $(cat "$work/err") in
+      *0xffff3001) fail "no button press within 30 seconds" ;;
+      *0xffff000d) fail "button in use by another request, try again" ;;
+      *0xffff0001) fail "stock boot signs slot 0 only, unit uses slot $slot" ;;
+      *0xffff000a) fail "this build signs FSBLs only in a consent session" ;;
+      *) fail "TA refused $1 (too large or not header v2?) $(cat "$work/err")" ;;
+    esac
+  }
+  fsbl_is_unit "$work/fsbl" || fail "signed FSBL does not carry this unit's keys"
+  zero_huk_check "$work/fsbl"
+  cp "$work/fsbl" "$2"
+  say "signed FSBL written to $2 (slot $slot, version $VERSION)"
+}
+
+# Consent loader of the running release, same files as dbl_rescue.py loader.
+# fsbl1 is already unit-signed, service FIP gets certs from the TA
+cmd_loader() {
+  fip=/usr/share/dbl/fip-service.bin
+  [ -s "$fip" ] || fail "no $fip in this image (BR2_PACKAGE_DBL_SERVICE_FIP_IN_ROOTFS)"
+  manifest
+  fsbl_read fsbl1 "$work/f1"
+  fsbl_is_unit "$work/f1" || fail "fsbl1 is not signed by this unit (run dbl-provision sign)"
+  # fsbl1 may be an older BL2 (FSBL updates run only in consent, which this enables)
+  # The current boot passes, so it should boot the service FIP too (e.g. same fw_config)
+  mkdir "$work/s" "$work/l"
+  fiptool unpack --out "$work/s" "$fip" >/dev/null || fail "$fip unreadable"
+  for f in $MANIFEST_SERVICE; do
+    [ "$(sha256sum <"$work/s/${f%%:*}.bin" | cut -d' ' -f1)" = "$(mfield "${f#*:}")" ] ||
+      fail "$fip ${f%%:*} differs from manifest partition"
+  done
+  slot=$(u32 "$work/f1" 136)
+  cp "$work/f1" "$work/l/tf-a-consent.stm32"
+  sign_fip "$fip" service "$work/l/fip-consent.bin" "$slot"
+  cp /usr/share/dbl/consent.scr "$work/l/"
+  printf '#Opt\tId\tName\tType\tIP\tOffset\tBinary\n-\t0x01\tfsbl-boot\tBinary\tnone\t0x0\ttf-a-consent.stm32\n-\t0x03\tfip-boot\tFIP\tnone\t0x0\tfip-consent.bin\n' \
+    >"$work/l/consent.tsv"
+  tar -C "$work/l" -cf "$1" tf-a-consent.stm32 fip-consent.bin consent.tsv consent.scr
+  say "loader written to $1 (slot $slot)"
+}
+
+# Release FIP $1 for manifest blob $2 (stock boot, RAUC hook)
+cmd_install_fip() {
+  [ -s "$2" ] || fail "no manifest.blob for $1"
+  cp "$2" "$work/manifest.blob"
+  slot=
+  for part in fip-active fip-factory; do
+    [ -e "$MTD/$part" ] || continue
+    mtd_read "$part" "$(mtd_size "$part")" "$work/cur" 2>/dev/null || continue
+    slot=$(fip_slot "$work/cur")
+    [ -z "$slot" ] || break
+  done
+  out=$1
+  if [ -z "$slot" ]; then
+    say "no unit-signed certificates on NAND, writing bundle FIP as is"
+  else
+    # TBB would reject images that differ from the manifest at boot
+    mkdir "$work/new"
+    fiptool unpack --out "$work/new" "$1" >/dev/null || fail "bundle FIP unreadable"
+    for f in $MANIFEST_STOCK; do
+      [ "$(sha256sum <"$work/new/${f%%:*}.bin" | cut -d' ' -f1)" = "$(mfield "${f#*:}")" ] ||
+        fail "${f%%:*} differs from the manifest"
+    done
+    sign_fip "$1" stock "$work/fip.bin" "$slot"
+    out=$work/fip.bin
+    say "certificates signed by unit slot $slot"
+  fi
+  # fip-factory is NAND-locked in stock boots and never written here
+  mtd_write fip-active "$out"
+  mtd_write manifest "$work/manifest.blob"
+}
+
+case ${1:-} in
+  sign)
+    [ $# -eq 1 ] || usage
+    cmd_sign
+    ;;
+  deviceid-pubkey)
+    [ $# -eq 1 ] || usage
+    dbl-tee deviceid-pubkey
+    ;;
+  deviceid-write)
+    [ $# -eq 2 ] || usage
+    cmd_deviceid_write "$2"
+    ;;
+  recovery-pack)
+    [ $# -eq 2 ] || usage
+    cmd_recovery_pack "$2"
+    ;;
+  pkhth)
+    [ $# -eq 1 ] || usage
+    cmd_pkhth
+    ;;
+  fuse-pkhth)
+    [ $# -eq 2 ] || usage
+    pkhth_arg "$2"
+    cmd_fuse_pkhth "$2"
+    ;;
+  verify)
+    [ $# -eq 1 ] || usage
+    cmd_verify
+    ;;
+  close)
+    [ $# -eq 2 ] || usage
+    pkhth_arg "$2"
+    cmd_close "$2"
+    ;;
+  install-fip)
+    [ $# -eq 3 ] || usage
+    cmd_install_fip "$2" "$3"
+    ;;
+  loader)
+    [ $# -eq 2 ] || usage
+    cmd_loader "$2"
+    ;;
+  update-fsbl)
+    [ $# -eq 3 ] || usage
+    cmd_update_fsbl "$2" "$3"
+    ;;
+  sign-fsbl)
+    [ $# -eq 3 ] || usage
+    cmd_sign_fsbl "$2" "$3"
+    ;;
+  *) usage ;;
+esac

@@ -1,35 +1,46 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright 2026 Deadband Inc.
 /*
- * Unit keys: eight P-256 keys (slots 0-7) per chip, derived from the hardware
- * unique key (dbl_key.h). Their hashes form the STM32 ROM public key table.
- * A slot key signs FSBLs (ROM check) and the two TF-A root certificates
- * (trusted key certificate, STM32MP config certificate).
+ * Unit keys, derived from the hardware unique key (dbl_key.h)
+ * - slot keys 0-7 (P-256): hashes form the STM32 ROM public key table.
+ *   A slot key signs FSBLs (ROM check) and the two TF-A root certs
+ *   (trusted key certificate, STM32MP config certificate).
+ * - world keys W_s / W_c (P-256): TF-A key + content certificates of
+ *   stock / service FIPs.
  *
- * Built only into the consent OP-TEE.
+ * Built into every OP-TEE (stock and service), same UUID, same keys.
+ * Stock signs only TF-A certs, inputs from TA keys or a DBL manifest
+ * (RSA-3072, built-in keys).
+ * Service build (DBL_SERVICE) also signs any FSBL with the caller's pk_idx
+ * and image_version. The ROM revokes all lower slots and raises its version
+ * counter when it boots the result (per UM2885).
+ * Stock build with the user presence PTA (CFG_USER_PRESENCE_PTA) signs FSBLs
+ * after a button press, with STOCK_FSBL_SLOT and STOCK_FSBL_VERSION only
  *
- * The caller picks pk_idx and image_version; the ROM revokes all lower slots
- * and raises its version counter when it boots the result (per UM2885).
+ * The TA does not enforce the W_s / W_c split. The split is a host-side
+ * convention (dbl-provision, dbl_rescue.py), the service FIP's U-Boot
+ * only continues on USB DFU boot pins.
  *
- * Requires hardware SAES. On STM32MP13xD OP-TEE derives from an all-zero HUK:
- * every such device has the same, publicly computable keys.
+ * Requires hardware SAES (BR2_PACKAGE_DBL_SOC_STM32MP135F).
+ * On STM32MP13xD OP-TEE derives from an all-zero insecure HUK, every such device
+ * has the same, publicly computable key.
  *
  * Changing DERIVE_LABEL or the UUID changes every device's keys.
  */
 #include <dbl_key.h>
+#include <dbl_manifest_keys.h>
+#include <dbl_tbb.h>
 #include <dbl_tee.h>
-#include <mbedtls/oid.h>
 #include <mbedtls/pk.h>
 #include <mbedtls/sha256.h>
-#include <mbedtls/x509_crt.h>
 #include <string.h>
 #include <tee_internal_api.h>
 #include <util.h>
 
-/* Derivation input: label || slot || counter (dbl_key.h adds the counter) */
+/* Derivation input = label || slot || counter (dbl_key.h adds the counter) */
 #define DERIVE_LABEL	"dbl-unitkey-v1"
 
-/* STM32 header v2 (support/stm32-sign.py documents the layout) */
+/* STM32 header v2 (support/verified-boot/stm32_sign.py documents the layout) */
 #define HDR_MAGIC		"STM2"
 #define HDR_VERSION		0x00020000
 #define HDR_BASE_LEN		0x80
@@ -43,22 +54,26 @@
 #define AUTH_LEN		(8 + 12 + 64 + 32 * DBL_UNITKEY_SLOTS)
 #define PAYLOAD_ALIGN		32
 
-/* TBBR OIDs (TF-A include/tools_share/tbbr_oid.h) */
-#define OID_TFW_NVCOUNTER	"\x2b\x06\x01\x04\x01\xa0\x20\x90\x34\x01"
-#define OID_TRUSTED_WORLD_PK	"\x2b\x06\x01\x04\x01\xa0\x20\x90\x34\x82\x2e"
-#define OID_NON_TRUSTED_WORLD_PK "\x2b\x06\x01\x04\x01\xa0\x20\x90\x34\x82\x2f"
-#define OID_HW_CONFIG_HASH	"\x2b\x06\x01\x04\x01\xa0\x20\x90\x34\x81\x4b"
-#define OID_FW_CONFIG_HASH	"\x2b\x06\x01\x04\x01\xa0\x20\x90\x34\x81\x4c"
-#define TKC_CN			"CN=Trusted Key Certificate"
-/* STM32MP config certificate (TF-A plat/st/stm32mp1/stm32mp1_tbb_cert.c) */
-#define CFG_CN			"CN=STM32MP config FW Certificate"
-/* Fixed validity, not checked by TF-A */
-#define CERT_NOT_BEFORE		"20260101000000"
-#define CERT_NOT_AFTER		"20460101000000"
-/* DigestInfo DER of a SHA-256 hash: 19-byte prefix + hash */
-#define DIGEST_INFO_LEN		51
-/* SubjectPublicKeyInfo DER of a P-256 key: 91 bytes */
-#define SPKI_P256_LEN		91
+/* World keys: label || world || counter */
+#define WORLD_LABEL	"dbl-world-v1"
+
+#if defined(DBL_SERVICE) || defined(CFG_USER_PRESENCE_PTA)
+#define HAS_SIGN_FSBL
+#endif
+
+#if !defined(DBL_SERVICE) && defined(CFG_USER_PRESENCE_PTA)
+#include <pta_user_presence.h>
+
+/*
+ * Stock FSBL slot and version. Warning: higher values revoke slots or raise
+ * the ROM version counter. Raise only to prevent FSBL rollback if required!
+ */
+#define STOCK_FSBL_SLOT		0
+#define STOCK_FSBL_VERSION	0
+/* Button press timeout and poll period */
+#define PRESENCE_TIMEOUT_MS	30000
+#define PRESENCE_POLL_MS	50
+#endif
 
 static TEE_Result load_slot(uint32_t slot, mbedtls_ecp_keypair *kp)
 {
@@ -71,30 +86,33 @@ static TEE_Result load_slot(uint32_t slot, mbedtls_ecp_keypair *kp)
 	return dbl_key_load(label, sizeof(label), kp);
 }
 
-static TEE_Result slot_xy(uint32_t slot, uint8_t xy[64])
+static TEE_Result load_world(uint32_t world, mbedtls_ecp_keypair *kp)
+{
+	uint8_t label[sizeof(WORLD_LABEL)] = WORLD_LABEL;
+
+	if (world >= DBL_WORLDS)
+		return TEE_ERROR_BAD_PARAMETERS;
+	label[sizeof(label) - 1] = world;
+	return dbl_key_load(label, sizeof(label), kp);
+}
+
+/* X || Y of a slot (world = false) or world key */
+static TEE_Result key_xy(bool world, uint32_t idx, uint8_t xy[64])
 {
 	mbedtls_ecp_keypair kp;
 	TEE_Result res = TEE_ERROR_GENERIC;
 
 	mbedtls_ecp_keypair_init(&kp);
-	res = load_slot(slot, &kp);
+	res = world ? load_world(idx, &kp) : load_slot(idx, &kp);
 	if (!res)
 		res = dbl_key_xy(&kp, xy);
 	mbedtls_ecp_keypair_free(&kp);
 	return res;
 }
 
-static void put_u32(uint8_t *p, uint32_t v)
+static TEE_Result slot_xy(uint32_t slot, uint8_t xy[64])
 {
-	p[0] = v;
-	p[1] = v >> 8;
-	p[2] = v >> 16;
-	p[3] = v >> 24;
-}
-
-static uint32_t get_u32(const uint8_t *p)
-{
-	return p[0] | (p[1] << 8) | (p[2] << 16) | ((uint32_t)p[3] << 24);
+	return key_xy(false, slot, xy);
 }
 
 static TEE_Result get_pubkeys(uint32_t pt, TEE_Param params[TEE_NUM_PARAMS])
@@ -123,7 +141,32 @@ static TEE_Result get_pubkeys(uint32_t pt, TEE_Param params[TEE_NUM_PARAMS])
 	return TEE_SUCCESS;
 }
 
-/* Writes the 512-byte header at img; payload already at img + 0x200 */
+static TEE_Result put_img(TEE_Param *p, const uint8_t *img, size_t len)
+{
+	if (p->memref.size < len) {
+		p->memref.size = len;
+		return TEE_ERROR_SHORT_BUFFER;
+	}
+	memcpy(p->memref.buffer, img, len);
+	p->memref.size = len;
+	return TEE_SUCCESS;
+}
+
+#ifdef HAS_SIGN_FSBL
+static void put_u32(uint8_t *p, uint32_t v)
+{
+	p[0] = v;
+	p[1] = v >> 8;
+	p[2] = v >> 16;
+	p[3] = v >> 24;
+}
+
+static uint32_t get_u32(const uint8_t *p)
+{
+	return p[0] | (p[1] << 8) | (p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+/* Writes 512-byte header at img (payload already at img + 0x200) */
 static TEE_Result fsbl_header(uint8_t *img, size_t payload_len,
 			      uint32_t pk_idx, uint32_t version,
 			      uint32_t entry, uint32_t load, uint32_t btype,
@@ -177,302 +220,334 @@ static TEE_Result fsbl_header(uint8_t *img, size_t payload_len,
 	return TEE_SUCCESS;
 }
 
-static TEE_Result sign_fsbl(uint32_t pt, TEE_Param params[TEE_NUM_PARAMS])
+/*
+ * Signs the STM32 image in img (client copy in a DBL_FSBL_MAX +
+ * PAYLOAD_ALIGN buffer) for slot pk_idx with image_version. in_len = bytes
+ * copied. On success *out_len = signed length
+ */
+static TEE_Result fsbl_sign_img(uint8_t *img, size_t in_len, uint32_t pk_idx,
+				uint32_t version, size_t *out_len)
 {
 	uint8_t xy_all[DBL_UNITKEY_SLOTS][64] = { };
 	uint8_t hash[32] = { };
 	mbedtls_ecp_keypair kp;
-	const uint8_t *in = NULL;
-	size_t in_len = 0;
-	uint32_t pk_idx = 0;
-	uint32_t version = 0;
 	uint32_t entry = 0;
 	uint32_t load = 0;
 	uint32_t btype = 0;
-	uint32_t extlen = 0;
 	size_t payload_len = 0;
 	size_t padded_len = 0;
-	size_t out_len = 0;
-	uint8_t *img = NULL;
 	TEE_Result res = TEE_ERROR_GENERIC;
 	uint32_t i = 0;
 
-	if (pt != TEE_PARAM_TYPES(TEE_PARAM_TYPE_VALUE_INPUT,
-				  TEE_PARAM_TYPE_MEMREF_INPUT,
-				  TEE_PARAM_TYPE_MEMREF_OUTPUT,
-				  TEE_PARAM_TYPE_NONE))
+	if (pk_idx >= DBL_UNITKEY_SLOTS || in_len < DBL_FSBL_HEADER_SIZE)
 		return TEE_ERROR_BAD_PARAMETERS;
-	in = params[1].memref.buffer;
-	in_len = params[1].memref.size;
-	pk_idx = params[0].value.a;
-	version = params[0].value.b;
-	if (pk_idx >= DBL_UNITKEY_SLOTS || in_len < DBL_FSBL_HEADER_SIZE ||
-	    in_len > DBL_FSBL_MAX)
-		return TEE_ERROR_BAD_PARAMETERS;
-
-	/* Copy first: the client can change shared memory at any time */
-	img = TEE_Malloc(DBL_FSBL_MAX + PAYLOAD_ALIGN, TEE_MALLOC_FILL_ZERO);
-	if (!img)
-		return TEE_ERROR_OUT_OF_MEMORY;
-	memcpy(img, in, in_len);
-
-	if (memcmp(img, HDR_MAGIC, 4) || get_u32(img + 0x48) != HDR_VERSION) {
-		res = TEE_ERROR_BAD_FORMAT;
-		goto out;
-	}
+	if (memcmp(img, HDR_MAGIC, 4) || get_u32(img + 0x48) != HDR_VERSION ||
+	    get_u32(img + 0x68) != HDR_EXT_LEN)
+		return TEE_ERROR_BAD_FORMAT;
 	payload_len = get_u32(img + 0x4c);
 	entry = get_u32(img + 0x50);
 	load = get_u32(img + 0x58);
-	extlen = get_u32(img + 0x68);
 	btype = get_u32(img + 0x6c);
-	if (extlen != HDR_EXT_LEN ||
-	    payload_len > in_len - DBL_FSBL_HEADER_SIZE) {
-		res = TEE_ERROR_BAD_FORMAT;
-		goto out;
-	}
+	if (payload_len > in_len - DBL_FSBL_HEADER_SIZE)
+		return TEE_ERROR_BAD_FORMAT;
 	/* Zero padding past the payload (bytes from the input are dropped) */
 	padded_len = ROUNDUP(payload_len, PAYLOAD_ALIGN);
 	memset(img + DBL_FSBL_HEADER_SIZE + payload_len, 0,
 	       padded_len - payload_len);
-	out_len = DBL_FSBL_HEADER_SIZE + padded_len;
-	if (params[2].memref.size < out_len) {
-		params[2].memref.size = out_len;
-		res = TEE_ERROR_SHORT_BUFFER;
-		goto out;
-	}
+	*out_len = DBL_FSBL_HEADER_SIZE + padded_len;
 
 	for (i = 0; i < DBL_UNITKEY_SLOTS; i++) {
 		res = slot_xy(i, xy_all[i]);
 		if (res)
-			goto out;
+			return res;
 	}
 	res = fsbl_header(img, padded_len, pk_idx, version, entry, load, btype,
 			  xy_all);
 	if (res)
-		goto out;
+		return res;
 
-	if (mbedtls_sha256(img + HDR_SIG_RANGE, out_len - HDR_SIG_RANGE, hash,
-			   0)) {
-		res = TEE_ERROR_GENERIC;
-		goto out;
-	}
+	if (mbedtls_sha256(img + HDR_SIG_RANGE, *out_len - HDR_SIG_RANGE, hash,
+			   0))
+		return TEE_ERROR_GENERIC;
 	mbedtls_ecp_keypair_init(&kp);
 	res = load_slot(pk_idx, &kp);
 	if (!res)
 		res = dbl_key_sign(&kp, hash, img + 4);
 	mbedtls_ecp_keypair_free(&kp);
-	if (res)
-		goto out;
-
-	memcpy(params[2].memref.buffer, img, out_len);
-	params[2].memref.size = out_len;
-out:
-	TEE_Free(img);
 	return res;
 }
 
-/* SubjectPublicKeyInfo DER of a SEC1 uncompressed P-256 point, checked */
-static TEE_Result world_spki(const void *pt, size_t len,
-			     uint8_t spki[SPKI_P256_LEN])
+/* Copies a client STM32 image into a new buffer (TEE_Free it) */
+static TEE_Result copy_img(const TEE_Param *p, uint8_t **img)
 {
-	mbedtls_ecp_keypair kp;
-	mbedtls_pk_context pk;
-	uint8_t buf[65] = { };
-	TEE_Result res = TEE_ERROR_GENERIC;
-
-	if (len != sizeof(buf))
+	if (p->memref.size < DBL_FSBL_HEADER_SIZE ||
+	    p->memref.size > DBL_FSBL_MAX)
 		return TEE_ERROR_BAD_PARAMETERS;
-	memcpy(buf, pt, len);
-
-	mbedtls_ecp_keypair_init(&kp);
-	mbedtls_pk_init(&pk);
-	if (mbedtls_ecp_group_load(&kp.MBEDTLS_PRIVATE(grp),
-				   MBEDTLS_ECP_DP_SECP256R1))
-		goto out;
-	if (mbedtls_ecp_point_read_binary(&kp.MBEDTLS_PRIVATE(grp),
-					  &kp.MBEDTLS_PRIVATE(Q), buf,
-					  sizeof(buf)) ||
-	    mbedtls_ecp_check_pubkey(&kp.MBEDTLS_PRIVATE(grp),
-				     &kp.MBEDTLS_PRIVATE(Q))) {
-		res = TEE_ERROR_BAD_PARAMETERS;
-		goto out;
-	}
-	/* mbedtls_pk_write_pubkey_der writes at the end of the buffer */
-	if (mbedtls_pk_setup(&pk,
-			     mbedtls_pk_info_from_type(MBEDTLS_PK_ECKEY)) ||
-	    mbedtls_ecp_copy(&mbedtls_pk_ec(pk)->MBEDTLS_PRIVATE(Q),
-			     &kp.MBEDTLS_PRIVATE(Q)) ||
-	    mbedtls_ecp_group_copy(&mbedtls_pk_ec(pk)->MBEDTLS_PRIVATE(grp),
-				   &kp.MBEDTLS_PRIVATE(grp)) ||
-	    mbedtls_pk_write_pubkey_der(&pk, spki, SPKI_P256_LEN) !=
-	    SPKI_P256_LEN)
-		goto out;
-	res = TEE_SUCCESS;
-out:
-	mbedtls_pk_free(&pk);
-	mbedtls_ecp_keypair_free(&kp);
-	return res;
-}
-
-/* One critical TBBR extension */
-struct tbb_ext {
-	const char *oid;
-	size_t oid_len;
-	const uint8_t *val;
-	size_t val_len;
-};
-
-/*
- * Self-signed TBBR root certificate (cert_create layout): issuer = subject =
- * cn, slot key, NV counter 0 plus exts, DER to out (at most DBL_CERT_MAX)
- */
-static TEE_Result root_cert(uint32_t slot, const char *cn,
-			    const struct tbb_ext *exts, size_t n_ext,
-			    TEE_Param *out)
-{
-	/* TrustedWorldNVCounter: INTEGER 0 */
-	static const uint8_t nvctr[] = { 0x02, 0x01, 0x00 };
-	uint8_t serial[8] = { };
-	mbedtls_x509write_cert crt;
-	mbedtls_pk_context pk;
-	uint8_t *der = NULL;
-	TEE_Result res = TEE_ERROR_GENERIC;
-	size_t i = 0;
-	int len = 0;
-
-	der = TEE_Malloc(DBL_CERT_MAX, TEE_MALLOC_FILL_ZERO);
-	if (!der)
+	*img = TEE_Malloc(DBL_FSBL_MAX + PAYLOAD_ALIGN, TEE_MALLOC_FILL_ZERO);
+	if (!*img)
 		return TEE_ERROR_OUT_OF_MEMORY;
-	mbedtls_x509write_crt_init(&crt);
-	mbedtls_pk_init(&pk);
-
-	if (mbedtls_pk_setup(&pk,
-			     mbedtls_pk_info_from_type(MBEDTLS_PK_ECKEY))) {
-		res = TEE_ERROR_GENERIC;
-		goto out;
-	}
-	res = load_slot(slot, mbedtls_pk_ec(pk));
-	if (res)
-		goto out;
-
-	/* Random positive serial, like cert_create */
-	TEE_GenerateRandom(serial, sizeof(serial));
-	serial[0] &= 0x7f;
-	serial[0] |= 0x01;
-
-	res = TEE_ERROR_GENERIC;
-	mbedtls_x509write_crt_set_version(&crt, MBEDTLS_X509_CRT_VERSION_3);
-	mbedtls_x509write_crt_set_md_alg(&crt, MBEDTLS_MD_SHA256);
-	mbedtls_x509write_crt_set_subject_key(&crt, &pk);
-	mbedtls_x509write_crt_set_issuer_key(&crt, &pk);
-	if (mbedtls_x509write_crt_set_serial_raw(&crt, serial,
-						 sizeof(serial)) ||
-	    mbedtls_x509write_crt_set_subject_name(&crt, cn) ||
-	    mbedtls_x509write_crt_set_issuer_name(&crt, cn) ||
-	    mbedtls_x509write_crt_set_validity(&crt, CERT_NOT_BEFORE,
-					       CERT_NOT_AFTER) ||
-	    mbedtls_x509write_crt_set_subject_key_identifier(&crt) ||
-	    mbedtls_x509write_crt_set_authority_key_identifier(&crt) ||
-	    mbedtls_x509write_crt_set_basic_constraints(&crt, 0, -1) ||
-	    mbedtls_x509write_crt_set_extension(&crt, OID_TFW_NVCOUNTER,
-		MBEDTLS_OID_SIZE(OID_TFW_NVCOUNTER), 1, nvctr, sizeof(nvctr)))
-		goto out;
-	for (i = 0; i < n_ext; i++)
-		if (mbedtls_x509write_crt_set_extension(&crt, exts[i].oid,
-				exts[i].oid_len, 1, exts[i].val,
-				exts[i].val_len))
-			goto out;
-
-	/* Writes at the end of the buffer, returns the length */
-	len = mbedtls_x509write_crt_der(&crt, der, DBL_CERT_MAX, dbl_key_rng,
-					NULL);
-	if (len <= 0)
-		goto out;
-	if (out->memref.size < (size_t)len) {
-		out->memref.size = len;
-		res = TEE_ERROR_SHORT_BUFFER;
-		goto out;
-	}
-	memcpy(out->memref.buffer, der + DBL_CERT_MAX - len, len);
-	out->memref.size = len;
-	res = TEE_SUCCESS;
-out:
-	mbedtls_x509write_crt_free(&crt);
-	mbedtls_pk_free(&pk);
-	TEE_Free(der);
-	return res;
+	/* Copy first, the client can change shared memory at any time */
+	memcpy(*img, p->memref.buffer, p->memref.size);
+	return TEE_SUCCESS;
 }
 
-static TEE_Result sign_tkc(uint32_t pt, TEE_Param params[TEE_NUM_PARAMS])
+#ifdef PRESENCE_TIMEOUT_MS
+/* Waits for a new button press, TEE_ERROR_TIMEOUT after PRESENCE_TIMEOUT_MS */
+static TEE_Result wait_presence(void)
 {
-	uint8_t tw[SPKI_P256_LEN] = { };
-	uint8_t ntw[SPKI_P256_LEN] = { };
-	uint32_t slot = 0;
+	const TEE_UUID uuid = PTA_USER_PRESENCE_UUID;
+	TEE_TASessionHandle s = TEE_HANDLE_NULL;
+	TEE_Param p[TEE_NUM_PARAMS] = { };
 	TEE_Result res = TEE_ERROR_GENERIC;
-	const struct tbb_ext exts[] = {
-		{ OID_TRUSTED_WORLD_PK, MBEDTLS_OID_SIZE(OID_TRUSTED_WORLD_PK),
-		  tw, sizeof(tw) },
-		{ OID_NON_TRUSTED_WORLD_PK,
-		  MBEDTLS_OID_SIZE(OID_NON_TRUSTED_WORLD_PK), ntw, sizeof(ntw) },
-	};
+	uint32_t none = TEE_PARAM_TYPES(TEE_PARAM_TYPE_NONE,
+					TEE_PARAM_TYPE_NONE,
+					TEE_PARAM_TYPE_NONE,
+					TEE_PARAM_TYPE_NONE);
 
-	if (pt != TEE_PARAM_TYPES(TEE_PARAM_TYPE_VALUE_INPUT,
-				  TEE_PARAM_TYPE_MEMREF_INPUT,
-				  TEE_PARAM_TYPE_MEMREF_INPUT,
-				  TEE_PARAM_TYPE_MEMREF_OUTPUT))
-		return TEE_ERROR_BAD_PARAMETERS;
-	slot = params[0].value.a;
-	if (slot >= DBL_UNITKEY_SLOTS)
-		return TEE_ERROR_BAD_PARAMETERS;
-	res = world_spki(params[1].memref.buffer, params[1].memref.size, tw);
-	if (!res)
-		res = world_spki(params[2].memref.buffer,
-				 params[2].memref.size, ntw);
+	res = TEE_OpenTASession(&uuid, TEE_TIMEOUT_INFINITE, 0, NULL, &s,
+				NULL);
 	if (res)
 		return res;
-
-	return root_cert(slot, TKC_CN, exts, ARRAY_SIZE(exts), &params[3]);
+	p[0].value.a = PRESENCE_TIMEOUT_MS;
+	res = TEE_InvokeTACommand(s, TEE_TIMEOUT_INFINITE,
+				  PTA_USER_PRESENCE_CMD_ARM,
+				  TEE_PARAM_TYPES(TEE_PARAM_TYPE_VALUE_INPUT,
+						  TEE_PARAM_TYPE_NONE,
+						  TEE_PARAM_TYPE_NONE,
+						  TEE_PARAM_TYPE_NONE),
+				  p, NULL);
+	/* PTA ends the request on a press or timeout */
+	while (!res) {
+		res = TEE_InvokeTACommand(s, TEE_TIMEOUT_INFINITE,
+					  PTA_USER_PRESENCE_CMD_POLL, none,
+					  p, NULL);
+		if (res != TEE_ERROR_NO_DATA)
+			break;
+		TEE_Wait(PRESENCE_POLL_MS);
+		res = TEE_SUCCESS;
+	}
+	TEE_CloseTASession(s);
+	return res;
 }
-
-/* DigestInfo DER: SEQUENCE { AlgorithmIdentifier sha256, OCTET STRING hash } */
-static void digest_info(uint8_t out[DIGEST_INFO_LEN], const uint8_t hash[32])
+#else
+/* Service OP-TEE runs only in a consent session, no press needed */
+static TEE_Result wait_presence(void)
 {
-	static const uint8_t prefix[] = {
-		0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01,
-		0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00, 0x04, 0x20,
-	};
-
-	memcpy(out, prefix, sizeof(prefix));
-	memcpy(out + sizeof(prefix), hash, 32);
+	return TEE_SUCCESS;
 }
+#endif
 
-static TEE_Result sign_cfg(uint32_t pt, TEE_Param params[TEE_NUM_PARAMS])
+/* Signs any FSBL, see DBL_UNITKEY_CMD_SIGN_FSBL */
+static TEE_Result sign_fsbl(uint32_t pt, TEE_Param params[TEE_NUM_PARAMS])
 {
-	/* hw_config isn't used (TF-A patch): cert_create writes a zero hash */
-	static const uint8_t zero[32] = { };
-	uint8_t hw[DIGEST_INFO_LEN] = { };
-	uint8_t fw[DIGEST_INFO_LEN] = { };
-	uint32_t slot = 0;
-	const struct tbb_ext exts[] = {
-		{ OID_HW_CONFIG_HASH, MBEDTLS_OID_SIZE(OID_HW_CONFIG_HASH),
-		  hw, sizeof(hw) },
-		{ OID_FW_CONFIG_HASH, MBEDTLS_OID_SIZE(OID_FW_CONFIG_HASH),
-		  fw, sizeof(fw) },
-	};
+	uint8_t *img = NULL;
+	size_t out_len = 0;
+	TEE_Result res = TEE_ERROR_GENERIC;
 
 	if (pt != TEE_PARAM_TYPES(TEE_PARAM_TYPE_VALUE_INPUT,
 				  TEE_PARAM_TYPE_MEMREF_INPUT,
 				  TEE_PARAM_TYPE_MEMREF_OUTPUT,
 				  TEE_PARAM_TYPE_NONE))
 		return TEE_ERROR_BAD_PARAMETERS;
-	slot = params[0].value.a;
-	if (slot >= DBL_UNITKEY_SLOTS || params[1].memref.size != 32)
-		return TEE_ERROR_BAD_PARAMETERS;
-	digest_info(hw, zero);
-	/* Copy first: the client can change shared memory at any time */
-	digest_info(fw, params[1].memref.buffer);
+#ifdef PRESENCE_TIMEOUT_MS
+	if (params[0].value.a != STOCK_FSBL_SLOT ||
+	    params[0].value.b != STOCK_FSBL_VERSION)
+		return TEE_ERROR_ACCESS_DENIED;
+#endif
+	res = copy_img(&params[1], &img);
+	if (res)
+		return res;
+	res = wait_presence();
+	if (!res)
+		res = fsbl_sign_img(img, params[1].memref.size,
+				    params[0].value.a, params[0].value.b,
+				    &out_len);
+	if (!res)
+		res = put_img(&params[2], img, out_len);
+	TEE_Free(img);
+	return res;
+}
+#endif
 
-	return root_cert(slot, CFG_CN, exts, ARRAY_SIZE(exts), &params[2]);
+/*
+ * Copies and verifies a manifest blob (manifest || RSA-3072 signature)
+ * against the built-in keys (dbl_manifest_keys.h).
+ */
+static TEE_Result manifest_load(const TEE_Param *p, struct dbl_manifest *m)
+{
+	uint8_t blob[DBL_MANIFEST_BLOB_SIZE];
+	uint8_t hash[32] = { };
+	TEE_Result res = TEE_ERROR_SECURITY;
+	size_t i = 0;
+
+	if (p->memref.size != sizeof(blob))
+		return TEE_ERROR_BAD_PARAMETERS;
+	/* Copy first, the client can change shared memory at any time */
+	memcpy(blob, p->memref.buffer, sizeof(blob));
+	if (mbedtls_sha256(blob, DBL_MANIFEST_SIZE, hash, 0))
+		return TEE_ERROR_GENERIC;
+
+	for (i = 0; i < ARRAY_SIZE(dbl_manifest_keys) && res; i++) {
+		mbedtls_pk_context pk;
+
+		mbedtls_pk_init(&pk);
+		if (!mbedtls_pk_parse_public_key(&pk, dbl_manifest_keys[i].der,
+						 dbl_manifest_keys[i].len) &&
+		    mbedtls_pk_get_type(&pk) == MBEDTLS_PK_RSA &&
+		    mbedtls_pk_get_bitlen(&pk) == 3072 &&
+		    !mbedtls_pk_verify(&pk, MBEDTLS_MD_SHA256, hash,
+				       sizeof(hash),
+				       blob + DBL_MANIFEST_SIZE,
+				       DBL_MANIFEST_SIG_SIZE))
+			res = TEE_SUCCESS;
+		mbedtls_pk_free(&pk);
+	}
+	if (res)
+		return res;
+
+	memcpy(m, blob, sizeof(*m));
+	if (memcmp(m->magic, DBL_MANIFEST_MAGIC, 4) ||
+	    m->format != DBL_MANIFEST_FORMAT)
+		return TEE_ERROR_BAD_FORMAT;
+	return TEE_SUCCESS;
+}
+
+static TEE_Result get_world_pubkeys(uint32_t pt,
+				    TEE_Param params[TEE_NUM_PARAMS])
+{
+	uint8_t xy[DBL_WORLDS][64] = { };
+	TEE_Result res = TEE_ERROR_GENERIC;
+	uint32_t i = 0;
+
+	if (pt != TEE_PARAM_TYPES(TEE_PARAM_TYPE_MEMREF_OUTPUT,
+				  TEE_PARAM_TYPE_NONE,
+				  TEE_PARAM_TYPE_NONE,
+				  TEE_PARAM_TYPE_NONE))
+		return TEE_ERROR_BAD_PARAMETERS;
+	if (params[0].memref.size < sizeof(xy)) {
+		params[0].memref.size = sizeof(xy);
+		return TEE_ERROR_SHORT_BUFFER;
+	}
+	for (i = 0; i < DBL_WORLDS; i++) {
+		res = key_xy(true, i, xy[i]);
+		if (res)
+			return res;
+	}
+	memcpy(params[0].memref.buffer, xy, sizeof(xy));
+	params[0].memref.size = sizeof(xy);
+	return TEE_SUCCESS;
+}
+
+/*
+ * One template v1 certificate. Inputs come from TA keys and the verified
+ * manifest only.
+ *   tkc     slot key, lists W (both worlds of the TKC = W of the FIP kind)
+ *   cfg     slot key, manifest fw_config
+ *   tos-key, nt-key   W, list W (one key per FIP kind)
+ *   tos, nt           W, manifest image hashes of the FIP kind
+ */
+static TEE_Result sign_cert(uint32_t pt, TEE_Param params[TEE_NUM_PARAMS])
+{
+	struct dbl_manifest m = { };
+	struct dbl_tbb_in in = { };
+	uint8_t signer[64] = { };
+	uint8_t tbs[DBL_TBB_TBS_MAX];
+	uint8_t der[DBL_TBB_CERT_MAX];
+	uint8_t hash[32] = { };
+	uint8_t rs[64] = { };
+	mbedtls_ecp_keypair kp;
+	uint32_t type = 0;
+	uint32_t slot = 0;
+	uint32_t world = 0;
+	bool by_slot = false;
+	bool needs_manifest = false;
+	size_t tbs_len = 0;
+	size_t der_len = 0;
+	TEE_Result res = TEE_ERROR_GENERIC;
+
+	if (TEE_PARAM_TYPE_GET(pt, 0) != TEE_PARAM_TYPE_VALUE_INPUT ||
+	    TEE_PARAM_TYPE_GET(pt, 2) != TEE_PARAM_TYPE_MEMREF_OUTPUT ||
+	    (TEE_PARAM_TYPE_GET(pt, 3) != TEE_PARAM_TYPE_NONE &&
+	     TEE_PARAM_TYPE_GET(pt, 3) != TEE_PARAM_TYPE_MEMREF_OUTPUT))
+		return TEE_ERROR_BAD_PARAMETERS;
+	type = params[0].value.a;
+	slot = params[0].value.b & 0xff;
+	world = (params[0].value.b >> 8) & 0xff;
+	if (slot >= DBL_UNITKEY_SLOTS || world >= DBL_WORLDS ||
+	    params[0].value.b >> 16)
+		return TEE_ERROR_BAD_PARAMETERS;
+
+	switch (type) {
+	case DBL_TBB_TKC:
+		by_slot = true;
+		break;
+	case DBL_TBB_CFG:
+		by_slot = true;
+		needs_manifest = true;
+		break;
+	case DBL_TBB_TOS_KEY:
+	case DBL_TBB_NT_KEY:
+		break;
+	case DBL_TBB_TOS:
+	case DBL_TBB_NT:
+		needs_manifest = true;
+		break;
+	default:
+		return TEE_ERROR_BAD_PARAMETERS;
+	}
+
+	if (needs_manifest) {
+		if (TEE_PARAM_TYPE_GET(pt, 1) != TEE_PARAM_TYPE_MEMREF_INPUT)
+			return TEE_ERROR_BAD_PARAMETERS;
+		res = manifest_load(&params[1], &m);
+		if (res)
+			return res;
+	}
+
+	/* Listed key (tkc, key certs) = W of the FIP kind */
+	res = key_xy(true, world, in.key[0]);
+	if (res)
+		return res;
+	memcpy(in.key[1], in.key[0], 64);
+	switch (type) {
+	case DBL_TBB_CFG:
+		memcpy(in.hash[0], m.fw_config_sha256, 32);
+		break;
+	case DBL_TBB_TOS:
+		memcpy(in.hash[0], m.fip[world].tos_fw, 32);
+		memcpy(in.hash[1], m.fip[world].tos_fw_extra1, 32);
+		memcpy(in.hash[2], m.fip[world].tos_fw_extra2, 32);
+		break;
+	case DBL_TBB_NT:
+		memcpy(in.hash[0], m.fip[world].nt_fw, 32);
+		break;
+	default:
+		break;
+	}
+
+	mbedtls_ecp_keypair_init(&kp);
+	res = by_slot ? load_slot(slot, &kp) : load_world(world, &kp);
+	if (!res)
+		res = dbl_key_xy(&kp, signer);
+	if (res)
+		goto out;
+	res = TEE_ERROR_GENERIC;
+	tbs_len = dbl_tbb_tbs(type, signer, &in, tbs, sizeof(tbs));
+	if (!tbs_len || mbedtls_sha256(tbs, tbs_len, hash, 0))
+		goto out;
+	res = dbl_key_sign(&kp, hash, rs);
+	if (res)
+		goto out;
+	res = TEE_ERROR_GENERIC;
+	der_len = dbl_tbb_cert(tbs, tbs_len, rs, der, sizeof(der));
+	if (!der_len)
+		goto out;
+	res = put_img(&params[2], der, der_len);
+	if (!res && TEE_PARAM_TYPE_GET(pt, 3) == TEE_PARAM_TYPE_MEMREF_OUTPUT)
+		res = put_img(&params[3], rs, sizeof(rs));
+out:
+	mbedtls_ecp_keypair_free(&kp);
+	return res;
 }
 
 TEE_Result TA_CreateEntryPoint(void)
@@ -502,12 +577,14 @@ TEE_Result TA_InvokeCommandEntryPoint(void *sess_ctx __unused, uint32_t cmd,
 	switch (cmd) {
 	case DBL_UNITKEY_CMD_GET_PUBKEYS:
 		return get_pubkeys(param_types, params);
+#ifdef HAS_SIGN_FSBL
 	case DBL_UNITKEY_CMD_SIGN_FSBL:
 		return sign_fsbl(param_types, params);
-	case DBL_UNITKEY_CMD_SIGN_TKC:
-		return sign_tkc(param_types, params);
-	case DBL_UNITKEY_CMD_SIGN_CFG:
-		return sign_cfg(param_types, params);
+#endif
+	case DBL_UNITKEY_CMD_GET_WORLD_PUBKEYS:
+		return get_world_pubkeys(param_types, params);
+	case DBL_UNITKEY_CMD_SIGN_CERT:
+		return sign_cert(param_types, params);
 	default:
 		return TEE_ERROR_NOT_SUPPORTED;
 	}
