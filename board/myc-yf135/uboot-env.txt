@@ -23,7 +23,8 @@ set_machine_id=if fuse readm 0 13 0xc0000000 3; then setexpr.l uid0 *0xc0000000;
 # Load FIT from ${slot_name} and source script
 # `ubi read` on empty volume returns success without data, header cleared by mw
 # previous slot's FIT then fails fdt check.
-load_slot=mw.l ${fitaddr} 0 0x400; ubi read ${fitaddr} ${slot_name} 0x1000 && fdt addr ${fitaddr} && fdt header get fitsize totalsize && ubi read ${fitaddr} ${slot_name} ${fitsize} && source ${fitaddr}#conf-1
+# fitsize is unverified, max 16 MiB (FIT ~6.5 MB) keeps the read below U-Boot at the top of RAM
+load_slot=mw.l ${fitaddr} 0 0x400; ubi read ${fitaddr} ${slot_name} 0x1000 && fdt addr ${fitaddr} && fdt header get fitsize totalsize && itest ${fitsize} -le 0x1000000 && ubi read ${fitaddr} ${slot_name} ${fitsize} && source ${fitaddr}#conf-1
 
 # Per-slot boot recipes: slot_name, UBI vol id (ubiblock0_<id>), RAUC bootname
 boot_A=setenv slot_name rootfs_a; setenv slot_vol 0; setenv rauc_slot A; run load_slot

@@ -69,14 +69,21 @@
 #define DBL_UNITKEY_CMD_GET_PUBKEYS	0
 
 /*
- * Service OP-TEE only (takeover, provisioning), signs any FSBL for the ROM.
- * STM32 header v2 with the authentication extension (pk_idx, the slot's
- * public key, hashes of all slot keys). Payload, entry, load address and
- * binary type come from the input image
+ * Signs any FSBL for the ROM. STM32 header v2 with the authentication
+ * extension (pk_idx, the slot's public key, hashes of all slot keys).
+ * Payload, entry, load address and binary type come from the input image.
+ * Service OP-TEE signs with any slot (0 to DBL_UNITKEY_SLOTS - 1) and any
+ * image_version, picked by dbl-provision.
+ * Stock OP-TEE with the user presence PTA signs slot 0, version 0 only,
+ * after a button press within 30 s.
  * [in]  value[0].a  pk_idx (slot)
  * [in]  value[0].b  image_version
  * [in]  memref[1]   STM32 image (header v2)
  * [out] memref[2]   signed image, DBL_FSBL_HEADER_SIZE + padded payload
+ * Stock errors
+ *   TEE_ERROR_ACCESS_DENIED  slot or version not 0
+ *   TEE_ERROR_TIMEOUT        no press
+ *   TEE_ERROR_BUSY           button in use by another request
  */
 #define DBL_UNITKEY_CMD_SIGN_FSBL	1
 

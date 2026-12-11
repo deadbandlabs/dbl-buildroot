@@ -1,9 +1,10 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright 2026 Deadband Inc.
-# dbl-provision: per-unit provisioning on-device, no host data besides
-# DeviceID slot. Write steps require a consent session using
-# service OP-TEE: for unitkey FSBL signing, EEPROM write, OTP write.
+# dbl-provision: per-unit provisioning on-device
+#
+# Write steps need a consent session (service OP-TEE) for EEPROM and OTP
+# writes and FSBL signing. sign-fsbl also runs in a non-consent boot.
 #
 # Inputs are read from a NAND full flash: fsbl1 (shared build BL2), fip-active,
 # fip-factory (build FIPs), pad (release manifest.blob at offset 0).
@@ -32,6 +33,10 @@
 #                                  FSBL update (RAUC hook, consent session): unit-sign
 #                                  release BL2 for MANIFEST, EEPROM fsbl/set -> prev +
 #                                  new, then fsbl2, fsbl1. Safe to rerun
+#   dbl-provision sign-fsbl BL2 OUT
+#                                  takeover, sign owner BL2 with slot 0, version 0,
+#                                  write the signed FSBL to OUT (DFU/NAND ready).
+#                                  Button press required in non-consent boot.
 # /ENDUSAGE
 #
 # Writes verified by readback, steps may be rerun. Fusing refuses mismatched existing values.
@@ -408,6 +413,18 @@ cmd_close() {
   say "closed (OTP word 0 = $CLOSED), reboot and run verify"
 }
 
+# Sets $slot from the EEPROM fsbl header, which survives an interrupted fsbl1
+# write. Raw slot in $work/cur
+cur_slot() {
+  dbl-bootid read fsbl "$work/cur"
+  head -c 512 "$work/cur" >"$work/cur-hdr"
+  [ "$(head -c 4 "$work/cur-hdr")" = STM2 ] ||
+    fail "no FSBL header in the EEPROM, unit not provisioned (run dbl-provision sign)"
+  fsbl_is_unit "$work/cur-hdr" ||
+    fail "EEPROM FSBL header is not signed by this unit's keys, run dbl-provision sign to rewrite from fsbl1"
+  slot=$(u32 "$work/cur-hdr" 136)
+}
+
 # Release BL2 $1 for manifest blob $2 (consent session, RAUC hook)
 # Order keeps NAND bootable: EEPROM (old set -> prev, new set), fsbl2, fsbl1
 cmd_update_fsbl() {
@@ -422,12 +439,9 @@ cmd_update_fsbl() {
   [ "$(u32 "$work/manifest.blob" 8)" = "$VERSION" ] ||
     fail "manifest BL2 version $(u32 "$work/manifest.blob" 8), only $VERSION supported"
 
-  # Slot of the current FSBL, EEPROM copy (survives an interrupted fsbl1 write)
-  # On a torn EEPROM fsbl write `sign` rewrites the EEPROM from fsbl1 (prev lost)
-  dbl-bootid read fsbl "$work/cur"
-  head -c 512 "$work/cur" >"$work/cur-hdr"
-  fsbl_is_unit "$work/cur-hdr" || fail "EEPROM fsbl is not this unit's (run sign)"
-  slot=$(u32 "$work/cur-hdr" 136)
+  # Torn EEPROM fsbl slot makes cur_slot fail. `sign` rewrites it from fsbl1 and
+  # erases the prev set
+  cur_slot
 
   dbl-tee sign-fsbl "$slot" "$VERSION" "$1" "$work/fsbl" || fail "sign-fsbl failed"
   fsbl_is_unit "$work/fsbl" || fail "signed FSBL does not carry this unit's key table"
@@ -449,6 +463,30 @@ cmd_update_fsbl() {
   mtd_write fsbl2 "$work/fsbl"
   mtd_write fsbl1 "$work/fsbl"
   say "FSBL updated (slot $slot), takes effect next boot"
+}
+
+# Owner takeover. Signs owner BL2 $1 with the current slot and writes the
+# signed FSBL to $2. The unit is not changed.
+# Slot and version are fixed. A higher slot revokes the lower ones, a higher
+# version raises CFG4 (either stops recovery using DBL factory FSBLs).
+# Stock TA allows only slot 0, version 0, and waits for a button press
+cmd_sign_fsbl() {
+  [ "$(head -c 4 "$1")" = STM2 ] || fail "$1 is not an STM32 image (no STM2 header)"
+  cur_slot
+  [ "$(mode)" = consent ] || say "press the button within 30 seconds"
+  dbl-tee sign-fsbl "$slot" "$VERSION" "$1" "$work/fsbl" 2>"$work/err" || {
+    case $(cat "$work/err") in
+      *0xffff3001) fail "no button press within 30 seconds" ;;
+      *0xffff000d) fail "button in use by another request, try again" ;;
+      *0xffff0001) fail "stock boot signs slot 0 only, unit uses slot $slot" ;;
+      *0xffff000a) fail "this build signs FSBLs only in a consent session" ;;
+      *) fail "TA refused $1 (too large or not header v2?) $(cat "$work/err")" ;;
+    esac
+  }
+  fsbl_is_unit "$work/fsbl" || fail "signed FSBL does not carry this unit's keys"
+  zero_huk_check "$work/fsbl"
+  cp "$work/fsbl" "$2"
+  say "signed FSBL written to $2 (slot $slot, version $VERSION)"
 }
 
 # Release FIP $1 for manifest blob $2 (stock boot, RAUC hook)
@@ -524,6 +562,10 @@ case ${1:-} in
   update-fsbl)
     [ $# -eq 3 ] || usage
     cmd_update_fsbl "$2" "$3"
+    ;;
+  sign-fsbl)
+    [ $# -eq 3 ] || usage
+    cmd_sign_fsbl "$2" "$3"
     ;;
   *) usage ;;
 esac

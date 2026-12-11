@@ -11,8 +11,9 @@
  *   dbl-tee unitkey-pubkeys    slot public keys, one hex X||Y per line
  *   dbl-tee world-pubkeys      W_s then W_c, hex X||Y per line
  *   dbl-tee sign-fsbl PK_IDX IMAGE_VERSION IN OUT
- *                              service OP-TEE only, STM32 image signed with
- *                              slot PK_IDX
+ *                              STM32 image signed with slot PK_IDX.
+ *                              Stock OP-TEE takes 0 0 only and waits for
+ *                              a button press
  *   dbl-tee sign-cert TYPE WORLD SLOT MANIFEST|- OUT
  *                              TF-A certificate (DER), TYPE tkc|cfg|tos-key|
  *                              tos|nt-key|nt, WORLD stock|service, SLOT signs
