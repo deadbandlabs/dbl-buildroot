@@ -15,12 +15,15 @@
 #   dbl-provision deviceid-pubkey  DeviceID public key (hex) for the CA
 #   dbl-provision deviceid-write SLOT
 #                                  write the 128-byte deviceid slot (dbl_deviceid.py issue)
-#   dbl-provision kit OUT          recovery kit: EEPROM 0x100-0xfff (dbl-bootid dump)
+#   dbl-provision recovery-pack OUT
+#                                  recovery pack: EEPROM 0x100-0xfff (dbl-bootid dump)
 #   dbl-provision pkhth            PKHTH of the fsbl1 key table (hex)
-#   dbl-provision fuse-pkhth       fuse OTP 24-31 = PKHTH of the fsbl1 table
+#   dbl-provision fuse-pkhth PKHTH fuse OTP 24-31 = PKHTH of the fsbl1 table
 #   dbl-provision verify           checks the provisioned state (also in stock):
 #                                  ROM auth, PKHTH, FSBL, FIP certificates, EEPROM
-#   dbl-provision close            close the device (OTP word 0), after checks
+#   dbl-provision close PKHTH      close the device (OTP word 0), after checks
+#                                  PKHTH: expected value (64 hex, from pkhth),
+#                                  refused if it differs from the unit's
 #   dbl-provision install-fip FIP MANIFEST
 #                                  OTA (RAUC hook, stock boot): unit-sign release FIP
 #                                  for MANIFEST, write fip-active and pad. Unprovisioned
@@ -250,9 +253,9 @@ cmd_deviceid_write() {
   say "EEPROM deviceid written"
 }
 
-cmd_kit() {
+cmd_recovery_pack() {
   dbl-bootid dump "$1"
-  say "kit: $(sha256sum "$1" | cut -d' ' -f1)"
+  say "recovery pack: $(sha256sum "$1" | cut -d' ' -f1)"
 }
 
 cmd_pkhth() {
@@ -266,9 +269,18 @@ pkhth_words() {
   printf %s "$1" | sed 's/\(........\)/\1 /g; s/ $//'
 }
 
+# Echo guard shape: 64 lowercase hex
+pkhth_arg() {
+  case $1 in
+    *[!0-9a-f]*) usage ;;
+  esac
+  [ ${#1} -eq 64 ] || usage
+}
+
 cmd_fuse_pkhth() {
   need_consent fuse-pkhth
   want=$(cmd_pkhth)
+  [ "$want" = "$1" ] || fail "fsbl1 table PKHTH $want, expected $1"
   zero_huk_check "$work/fsbl"
   have=$(otp_words 24 8 | tr -d ' ')
   if [ "$have" = "$want" ]; then
@@ -336,6 +348,8 @@ cmd_verify() {
 
 cmd_close() {
   need_consent close
+  have=$(otp_words 24 8 | tr -d ' ')
+  [ "$have" = "$1" ] || fail "fused PKHTH $have, expected $1"
   [ "$(otp_words 0)" != "$CLOSED" ] || {
     say "already closed"
     return 0
@@ -345,7 +359,7 @@ cmd_close() {
   rpn=$(otp_words 1)
   [ "$(printf '%03x' $((0x$rpn & 0xfff)))" = 800 ] || fail "not an STM32MP13xF (OTP word 1 $rpn)"
   # Proven chain (PKHTH = fsbl1 table, ROM accepted this boot's FSBL)
-  [ "$(otp_words 24 8 | tr -d ' ')" = "$(cmd_pkhth)" ] || fail "PKHTH not fused or not the fsbl1 table"
+  [ "$have" = "$(cmd_pkhth)" ] || fail "PKHTH not fused or not the fsbl1 table"
   [ "$(auth)" = 2 ] || fail "ROM did not authenticate this boot's FSBL (status $(auth))"
   printf '3f000000' | xxd -r -p | dd of="$OTP" bs=4 seek=0 conv=notrunc 2>/dev/null ||
     fail "OTP write failed"
@@ -396,25 +410,27 @@ case ${1:-} in
     [ $# -eq 2 ] || usage
     cmd_deviceid_write "$2"
     ;;
-  kit)
+  recovery-pack)
     [ $# -eq 2 ] || usage
-    cmd_kit "$2"
+    cmd_recovery_pack "$2"
     ;;
   pkhth)
     [ $# -eq 1 ] || usage
     cmd_pkhth
     ;;
   fuse-pkhth)
-    [ $# -eq 1 ] || usage
-    cmd_fuse_pkhth
+    [ $# -eq 2 ] || usage
+    pkhth_arg "$2"
+    cmd_fuse_pkhth "$2"
     ;;
   verify)
     [ $# -eq 1 ] || usage
     cmd_verify
     ;;
   close)
-    [ $# -eq 1 ] || usage
-    cmd_close
+    [ $# -eq 2 ] || usage
+    pkhth_arg "$2"
+    cmd_close "$2"
     ;;
   install-fip)
     [ $# -eq 3 ] || usage
