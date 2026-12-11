@@ -113,7 +113,7 @@ let
   brExternalValue = pkgs.lib.concatStringsSep ":" allExternalSrcs;
 
   # bundle-images.sh finds its helpers from its repo root (../..):
-  # manifest tools in support/verified-boot/ and the test key in board/
+  # manifest tools in support/verified-boot/, the test key and consent.cmd in board/
   # Only those are imported, so other support/ changes keep the build cache
   bundleImagesSrc = builtins.path {
     name = "bundle-images";
@@ -126,6 +126,7 @@ let
           "support/build/bundle-images.sh"
           "support/verified-boot"
           "board/myc-yf135/insecure-test-key"
+          "board/myc-yf135/consent.cmd"
         ];
       in
       builtins.any (
@@ -297,6 +298,11 @@ let
   # `variantFragments` merge after configFragment in same order as Makefile's _MERGE_DELTAS
   # One lockfile feeds all variants, variant fragments must not select packages
   # missing from the release download set
+  # Programmer FIP for BR2_PACKAGE_DBL_SERVICE_FIP_IN_ROOTFS (buildLoaderVariant output)
+  serviceFipArg = pkgs.lib.optionalString (
+    programmerFragment != null
+  ) "DBL_SERVICE_FIP=$PWD/output-programmer/images/fip.bin";
+
   # Loaders build per variant (sharing would change release hash)
   mkImage =
     {
@@ -344,20 +350,22 @@ let
 
         # Buildroot rejects host cmake >= 4.0 and bootstraps host-cmake instead
         # Presetting BR2_CMAKE skips that check (cmake-compat covers the 4.x breaks)
-        # Applies to the loader variants below too
+        # Applies to the loader variants too
         export BR2_CMAKE="${cmake-compat}/bin/cmake"
-
-        ${makeFHSEnv}/bin/make-with-fhs-env \
-          BR2_JLEVEL=$NIX_BUILD_CORES \
-          BR2_EXTERNAL=${brExternalValue}
-        ${makeFHSEnv}/bin/make-with-fhs-env \
-          BR2_JLEVEL=$NIX_BUILD_CORES \
-          BR2_EXTERNAL=${brExternalValue} \
-          sdk
       ''
+      # Build Programmer first, fip.bin can go into the rootfs (DBL_SERVICE_FIP)
       + pkgs.lib.optionalString (programmerFragment != null) (
         buildLoaderVariant "programmer" programmerFragment loaderFragments
-      );
+      )
+      + ''
+        ${makeFHSEnv}/bin/make-with-fhs-env \
+          BR2_JLEVEL=$NIX_BUILD_CORES \
+          BR2_EXTERNAL=${brExternalValue} ${serviceFipArg}
+        ${makeFHSEnv}/bin/make-with-fhs-env \
+          BR2_JLEVEL=$NIX_BUILD_CORES \
+          BR2_EXTERNAL=${brExternalValue} ${serviceFipArg} \
+          sdk
+      '';
 
       installPhase = ''
         mkdir -p $out/images $sdk

@@ -88,6 +88,18 @@ config BR2_PACKAGE_DBL_SERVICE
 	  U-Boot runs stm32prog for NAND programming or consent
 	  sessions (board/myc-yf135/uboot-env-consent.txt).
 
+config BR2_PACKAGE_DBL_SERVICE_FIP_IN_ROOTFS
+	bool "Service FIP in the rootfs"
+	depends on BR2_PACKAGE_DBL_VERIFIED_BOOT
+	depends on !BR2_PACKAGE_DBL_SERVICE
+	help
+	  Installs the programmer build's fip.bin and the consent
+	  script as /usr/share/dbl/fip-service.bin and consent.scr.
+	  `dbl-provision loader` then writes a unit consent loader from
+	  data on the unit.
+
+	  The build passes the FIP path as DBL_SERVICE_FIP Adds ~1.4 MB.
+
 config BR2_PACKAGE_DBL_NAND_LOCK
 	bool "Lock FSBLs and fip-factory in NAND"
 	default y

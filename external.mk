@@ -357,6 +357,19 @@ define UBOOT_DBL_MP13X_LOCALVERSION
 endef
 UBOOT_PRE_BUILD_HOOKS += UBOOT_DBL_MP13X_LOCALVERSION
 
+ifeq ($(BR2_PACKAGE_DBL_SERVICE_FIP_IN_ROOTFS),y)
+define DBL_MP13X_SERVICE_FIP
+	@test -f "$(DBL_SERVICE_FIP)" || { echo "DBL_SERVICE_FIP=<programmer images>/fip.bin" \
+		"needed for BR2_PACKAGE_DBL_SERVICE_FIP_IN_ROOTFS, got '$(DBL_SERVICE_FIP)'" >&2; exit 1; }
+	$(INSTALL) -D -m 0644 $(DBL_SERVICE_FIP) $(TARGET_DIR)/usr/share/dbl/fip-service.bin
+	$(HOST_DIR)/bin/mkimage -q -A arm -T script -C none -n consent \
+		-d $(BR2_EXTERNAL_DBL_MP13X_PATH)/board/myc-yf135/consent.cmd \
+		$(TARGET_DIR)/usr/share/dbl/consent.scr
+endef
+TARGET_FINALIZE_HOOKS += DBL_MP13X_SERVICE_FIP
+target-finalize: host-uboot-tools
+endif
+
 define DBL_MP13X_EXPECTED_BL33_VERSION
 	mkdir -p $(TARGET_DIR)/etc/firmware
 	printf '%s\n' "$(DBL_MP13X_VERSION)" \

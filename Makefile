@@ -221,22 +221,29 @@ endif
 # Merged config sets verified boot (run after $(_APPLY_DEFCONFIG))
 _IS_VERIFIED = grep -q '^BR2_PACKAGE_DBL_VERIFIED_BOOT=y' $(O)/.config
 
+# release/debug: programmer fip.bin can go into the rootfs, build first
+# (BR2_PACKAGE_DBL_SERVICE_FIP_IN_ROOTFS reads DBL_SERVICE_FIP)
+_CHAIN_PROGRAMMER := $(and $(filter-out programmer,$(MODE)),$(filter 1,$(BUILD_PROGRAMMER)))
+ifneq ($(_CHAIN_PROGRAMMER),)
+BR2_ARGS += DBL_SERVICE_FIP=$(_PROGRAMMER_O)/images/fip.bin
+endif
+
 all:
 	@mkdir -p $(O) $(LOG_DIR) $(CCACHE_DIR)
+ifneq ($(_CHAIN_PROGRAMMER),)
+	$(MAKE) MODE=programmer PROGRAMMER_OF=$(MODE) O=$(_PROGRAMMER_O) OUTPUT_BASE=$(OUTPUT_BASE) BR2_DL_DIR=$(BR2_DL_DIR) BR2_EXTERNAL='$(BR2_EXTERNAL)' all
+endif
 	$(_APPLY_DEFCONFIG)
 	$(BR2_MAKE) $(_BUILD_TARGETS) 2>&1 | tee $(LOG); exit $${PIPESTATUS[0]}
 	@if [ "$(_UPDATE_LATEST)" = "true" ]; then \
 		ln -sfn $(MODE) $(OUTPUT_BASE)/output/latest; \
 		echo "INFO: $(OUTPUT_BASE)/output/latest -> $(MODE)"; \
 	fi
-ifneq ($(MODE),programmer)
-ifeq ($(BUILD_PROGRAMMER),1)
-	$(MAKE) MODE=programmer PROGRAMMER_OF=$(MODE) O=$(_PROGRAMMER_O) OUTPUT_BASE=$(OUTPUT_BASE) BR2_DL_DIR=$(BR2_DL_DIR) BR2_EXTERNAL='$(BR2_EXTERNAL)' all
+ifneq ($(_CHAIN_PROGRAMMER),)
 ifneq ($(wildcard $(FLASHLAYOUT_SRC)),)
 	$(BUNDLE_IMAGES_SCRIPT) $(O)/images $(_PROGRAMMER_O)/images $(FLASHLAYOUT_SRC) \
 		$$($(_IS_VERIFIED) && echo $(O)/host/bin)
 	@echo "INFO: Generated $(O)/images/flashlayout.tsv"
-endif
 endif
 endif
 

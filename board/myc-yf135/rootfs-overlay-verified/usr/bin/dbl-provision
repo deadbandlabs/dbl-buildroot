@@ -37,6 +37,10 @@
 #                                  takeover, sign owner BL2 with slot 0, version 0,
 #                                  write the signed FSBL to OUT (DFU/NAND ready).
 #                                  Button press required in non-consent boot.
+#   dbl-provision loader OUT
+#                                  consent loader tar for flash-dfu.sh: fsbl1 +
+#                                  /usr/share/dbl/fip-service.bin with unit certs
+#                                  for the manifest in pad, consent.tsv, consent.scr
 # /ENDUSAGE
 #
 # Writes verified by readback, steps may be rerun. Fusing refuses mismatched existing values.
@@ -79,6 +83,7 @@ ZERO_HUK_PKHTH="030fda68 4d91d876"
 SPKI_P256=3059301306072a8648ce3d020106082a8648ce3d03010703420004
 # FIP image: manifest offset of its hash (struct dbl_manifest, stock kind)
 MANIFEST_STOCK="fw-config:44 tos-fw:76 tos-fw-extra1:108 nt-fw:172"
+MANIFEST_SERVICE="fw-config:44 tos-fw:204 tos-fw-extra1:236 nt-fw:300"
 
 hexs() {
   xxd -p "$1" | tr -d '\n'
@@ -489,6 +494,32 @@ cmd_sign_fsbl() {
   say "signed FSBL written to $2 (slot $slot, version $VERSION)"
 }
 
+# Consent loader of the running release, same files as dbl_rescue.py loader.
+# fsbl1 is already unit-signed, service FIP gets certs from the TA
+cmd_loader() {
+  fip=/usr/share/dbl/fip-service.bin
+  [ -s "$fip" ] || fail "no $fip in this image (BR2_PACKAGE_DBL_SERVICE_FIP_IN_ROOTFS)"
+  manifest
+  fsbl_read fsbl1 "$work/f1"
+  fsbl_is_unit "$work/f1" || fail "fsbl1 is not signed by this unit (run dbl-provision sign)"
+  # fsbl1 may be an older BL2 (FSBL updates run only in consent, which this enables)
+  # The current boot passes, so it should boot the service FIP too (e.g. same fw_config)
+  mkdir "$work/s" "$work/l"
+  fiptool unpack --out "$work/s" "$fip" >/dev/null || fail "$fip unreadable"
+  for f in $MANIFEST_SERVICE; do
+    [ "$(sha256sum <"$work/s/${f%%:*}.bin" | cut -d' ' -f1)" = "$(mfield "${f#*:}")" ] ||
+      fail "$fip ${f%%:*} differs from the manifest in pad"
+  done
+  slot=$(u32 "$work/f1" 136)
+  cp "$work/f1" "$work/l/tf-a-consent.stm32"
+  sign_fip "$fip" service "$work/l/fip-consent.bin" "$slot"
+  cp /usr/share/dbl/consent.scr "$work/l/"
+  printf '#Opt\tId\tName\tType\tIP\tOffset\tBinary\n-\t0x01\tfsbl-boot\tBinary\tnone\t0x0\ttf-a-consent.stm32\n-\t0x03\tfip-boot\tFIP\tnone\t0x0\tfip-consent.bin\n' \
+    >"$work/l/consent.tsv"
+  tar -C "$work/l" -cf "$1" tf-a-consent.stm32 fip-consent.bin consent.tsv consent.scr
+  say "loader written to $1 (slot $slot)"
+}
+
 # Release FIP $1 for manifest blob $2 (stock boot, RAUC hook)
 cmd_install_fip() {
   [ -s "$2" ] || fail "no manifest.blob for $1"
@@ -558,6 +589,10 @@ case ${1:-} in
   install-fip)
     [ $# -eq 3 ] || usage
     cmd_install_fip "$2" "$3"
+    ;;
+  loader)
+    [ $# -eq 2 ] || usage
+    cmd_loader "$2"
     ;;
   update-fsbl)
     [ $# -eq 3 ] || usage

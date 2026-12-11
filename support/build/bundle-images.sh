@@ -60,11 +60,8 @@ if [ -n "$host_bin" ]; then
     echo "bundle-images: consent.tsv requires RAM rows from flashlayout.tsv" >&2
     exit 1
   fi
-  # Script body runs before U-Boot boots the factory rootfs (bootcmd)
-  printf 'echo "consent: session script"\n' >"$variant_images/consent.cmd"
   "$host_bin/mkimage" -q -A arm -T script -C none -n consent \
-    -d "$variant_images/consent.cmd" "$variant_images/consent.scr"
-  rm "$variant_images/consent.cmd"
+    -d "$repo/board/myc-yf135/consent.cmd" "$variant_images/consent.scr"
 
   # Test-key manifest for the pad partition (dbl-provision)
   bl2=$(find "$variant_images" -maxdepth 1 -name 'tf-a-*-tf-a.stm32' -print -quit)
