@@ -41,8 +41,9 @@ for c in $classes; do
 done
 
 # Without the hook RAUC would write the unsigned build BL2 to fsbl1
+# rauc bundle writes hook lists as `hooks=install;`
 if printf '%s\n' "$classes" | grep -qx fsbl &&
-  ! awk '/^\[/ { s = ($0 == "[image.fsbl]") } s && $0 == "hooks=install" { f = 1 } END { exit !f }' "$manifest"; then
+  ! awk '/^\[/ { s = ($0 == "[image.fsbl]") } s && /^hooks=(.*;)?install(;.*)?$/ { f = 1 } END { exit !f }' "$manifest"; then
   echo "<< error fsbl image without hooks=install"
   exit 1
 fi
