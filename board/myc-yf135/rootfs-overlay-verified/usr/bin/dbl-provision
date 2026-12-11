@@ -7,7 +7,7 @@
 # writes and FSBL signing. sign-fsbl also runs in a non-consent boot.
 #
 # Inputs are read from a NAND full flash: fsbl1 (shared build BL2), fip-active,
-# fip-factory (build FIPs), pad (release manifest.blob at offset 0).
+# fip-factory (build FIPs), manifest (release manifest.blob at offset 0).
 #
 # USAGE:
 #   dbl-provision sign             unit-sign FSBL (slot 0, version 0) + both FIPs,
@@ -27,7 +27,7 @@
 #                                  refused if it differs from the unit's
 #   dbl-provision install-fip FIP MANIFEST
 #                                  OTA (RAUC hook, stock boot): unit-sign release FIP
-#                                  for MANIFEST, write fip-active and pad. Unprovisioned
+#                                  for MANIFEST, write fip-active and manifest. Unprovisioned
 #                                  unit (no unit-signed FIP on NAND): FIP written as is
 #   dbl-provision update-fsbl BL2 MANIFEST
 #                                  FSBL update (RAUC hook, consent session): unit-sign
@@ -40,7 +40,7 @@
 #   dbl-provision loader OUT
 #                                  consent loader tar for flash-dfu.sh: fsbl1 +
 #                                  /usr/share/dbl/fip-service.bin with unit certs
-#                                  for the manifest in pad, consent.tsv, consent.scr
+#                                  for the manifest partition, consent.tsv, consent.scr
 # /ENDUSAGE
 #
 # Writes verified by readback, steps may be rerun. Fusing refuses mismatched existing values.
@@ -163,8 +163,8 @@ zero_huk_check() {
 }
 
 manifest() {
-  mtd_read pad 748 "$work/manifest.blob"
-  [ "$(head -c 4 "$work/manifest.blob")" = DBLM ] || fail "no manifest in pad (full flash with manifest row?)"
+  mtd_read manifest 748 "$work/manifest.blob"
+  [ "$(head -c 4 "$work/manifest.blob")" = DBLM ] || fail "no manifest in manifest partition"
 }
 
 # SHA-256 of the manifest in $work/manifest.blob (hex), identifies the release
@@ -508,7 +508,7 @@ cmd_loader() {
   fiptool unpack --out "$work/s" "$fip" >/dev/null || fail "$fip unreadable"
   for f in $MANIFEST_SERVICE; do
     [ "$(sha256sum <"$work/s/${f%%:*}.bin" | cut -d' ' -f1)" = "$(mfield "${f#*:}")" ] ||
-      fail "$fip ${f%%:*} differs from the manifest in pad"
+      fail "$fip ${f%%:*} differs from manifest partition"
   done
   slot=$(u32 "$work/f1" 136)
   cp "$work/f1" "$work/l/tf-a-consent.stm32"
@@ -548,7 +548,7 @@ cmd_install_fip() {
   fi
   # fip-factory is NAND-locked in stock boots and never written here
   mtd_write fip-active "$out"
-  mtd_write pad "$work/manifest.blob"
+  mtd_write manifest "$work/manifest.blob"
 }
 
 case ${1:-} in

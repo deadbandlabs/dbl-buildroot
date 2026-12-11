@@ -224,8 +224,8 @@
 				reg = <0x100000 0x300000>; /* 3 MB */
 			};
 			partition@400000 {
-				label = "pad";
-				reg = <0x400000 0x200000>; /* 2 MB, pad */
+				label = "manifest";
+				reg = <0x400000 0x200000>; /* 2 MB, release manifest + NAND lock padding */
 			};
 			partition@600000 {
 				label = "fip-active";

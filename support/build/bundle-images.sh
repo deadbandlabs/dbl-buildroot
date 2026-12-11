@@ -10,7 +10,7 @@
 # consent.tsv (FSBL + programmer FIP loaded to RAM only), consent.scr
 # (consent session script, board/myc-yf135/uboot-env-consent.txt) and
 # manifest.blob (release manifest signed with the test key,
-# written to the pad partition, sign-release replaces it)
+# written to the manifest partition, sign-release replaces it)
 #
 # Used by both the make and nix builds.
 #
@@ -63,7 +63,7 @@ if [ -n "$host_bin" ]; then
   "$host_bin/mkimage" -q -A arm -T script -C none -n consent \
     -d "$repo/board/myc-yf135/consent.cmd" "$variant_images/consent.scr"
 
-  # Test-key manifest for the pad partition (dbl-provision)
+  # Test-key manifest for the manifest partition (dbl-provision)
   bl2=$(find "$variant_images" -maxdepth 1 -name 'tf-a-*-tf-a.stm32' -print -quit)
   key=$repo/board/myc-yf135/insecure-test-key/insecure-test-key.key
   PATH=$host_bin:$PATH "$host_bin/python3" "$repo/support/verified-boot/dbl_manifest.py" make \
@@ -73,9 +73,9 @@ if [ -n "$host_bin" ]; then
   PATH=$host_bin:$PATH "$host_bin/python3" "$repo/support/verified-boot/dbl_manifest.py" sign \
     "$variant_images/manifest.bin" -k "$key" -o "$variant_images/manifest.blob"
   rm "$variant_images/manifest.bin"
-  if ! awk -F'\t' -v OFS='\t' '$3 == "pad" { $1 = "P"; $7 = "manifest.blob"; n++ } { print } END { exit n != 1 }' \
+  if ! awk -F'\t' -v OFS='\t' '$3 == "manifest" { $1 = "P"; $7 = "manifest.blob"; n++ } { print } END { exit n != 1 }' \
     "$variant_images/flashlayout.tsv" >"$variant_images/flashlayout.tmp"; then
-    echo "bundle-images: no pad row for manifest.blob" >&2
+    echo "bundle-images: no manifest row for manifest.blob" >&2
     exit 1
   fi
   mv "$variant_images/flashlayout.tmp" "$variant_images/flashlayout.tsv"
