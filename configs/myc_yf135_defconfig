@@ -9,7 +9,7 @@
 # Boot media: SPI-NAND (production); SD card (development/flashing)
 #
 # All firmware is upstream (buildroot 2025.02 LTS):
-#   TF-A v2.16.0, U-Boot 2026.07, OP-TEE 4.11.0, Linux 6.12.112
+#   TF-A v2.16.0, U-Boot 2026.07, OP-TEE 4.11.0, Linux 6.12.121
 # Hashes for pins past buildroot: nix/source-hashes.nix
 # DTS: out-of-tree under board/myc-yf135/dts/
 
@@ -29,7 +29,7 @@ BR2_TOOLCHAIN_BUILDROOT_GLIBC=y
 BR2_TOOLCHAIN_BUILDROOT_CXX=y
 # Toolchain headers match kernel
 BR2_KERNEL_HEADERS_VERSION=y
-BR2_DEFAULT_KERNEL_VERSION="6.12.112"
+BR2_DEFAULT_KERNEL_VERSION="6.12.121"
 BR2_PACKAGE_HOST_LINUX_HEADERS_CUSTOM_6_12=y
 BR2_CCACHE=y
 BR2_CCACHE_USE_BASEDIR=y
@@ -55,7 +55,7 @@ BR2_GLOBAL_PATCH_DIR="$(BR2_EXTERNAL_DBL_MP13X_PATH)/board/myc-yf135/patches"
 #
 BR2_LINUX_KERNEL=y
 BR2_LINUX_KERNEL_CUSTOM_VERSION=y
-BR2_LINUX_KERNEL_CUSTOM_VERSION_VALUE="6.12.112"
+BR2_LINUX_KERNEL_CUSTOM_VERSION_VALUE="6.12.121"
 BR2_LINUX_KERNEL_USE_CUSTOM_CONFIG=y
 BR2_LINUX_KERNEL_CUSTOM_CONFIG_FILE="$(BR2_EXTERNAL_DBL_MP13X_PATH)/board/myc-yf135/linux.config"
 # zImage goes into rootfs.img FIT (board/myc-yf135/mkrootimg.sh)

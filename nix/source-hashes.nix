@@ -7,7 +7,7 @@
 {
   # Kernel + toolchain headers
   # https://cdn.kernel.org/pub/linux/kernel/v6.x/sha256sums.asc
-  "linux-6.12.112.tar.xz" = "164dc9d1f6c93c61a15e1f071c48379b467f2b17c469cce7223471968208ed03";
+  "linux-6.12.121.tar.xz" = "7b2d2012e6ec4014dd5c4762100e110bc48ee03852ca687afde8a21e85d62608";
 
   # U-Boot (as buildroot 2026.08 uboot.hash)
   "u-boot-2026.07.tar.bz2" = "78e8bfc382fe388f9b55aa1daf8c563522a037779b5d4c349d1415e381f1243e";
