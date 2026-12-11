@@ -49,7 +49,7 @@ DBL_TEE_MANIFEST_PUBKEYS = $(or $(call qstrip,$(BR2_PACKAGE_DBL_MANIFEST_PUBKEYS
 	$(BR2_EXTERNAL_DBL_MP13X_PATH)/board/myc-yf135/insecure-test-key/insecure-test-key.crt)
 
 define OPTEE_OS_DBL_TEE_COPY_TAS
-	cp -r $(DBL_TEE_TA_DIR)/dbl_include $(addprefix $(DBL_TEE_TA_DIR)/,$(DBL_TEE_TAS)) \
+	cp -r --no-preserve=mode $(DBL_TEE_TA_DIR)/dbl_include $(addprefix $(DBL_TEE_TA_DIR)/,$(DBL_TEE_TAS)) \
 		$(DBL_TEE_EXTRA_TA_DIRS) $(@D)/ta/
 	$(DBL_TEE_PKGDIR)/manifest-keys.sh $(HOST_DIR)/bin/openssl $(DBL_TEE_MANIFEST_PUBKEYS) \
 		> $(@D)/ta/dbl_include/dbl_manifest_keys.h

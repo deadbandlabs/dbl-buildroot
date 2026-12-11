@@ -3,4 +3,5 @@
 # External packages for DBL MP13X
 # Add source entries here as packages are added under package/
 source "$BR2_EXTERNAL_DBL_MP13X_PATH/package/dbl-tee/Config.in"
+source "$BR2_EXTERNAL_DBL_MP13X_PATH/package/dbl-tf-a-dtc/Config.in"
 source "$BR2_EXTERNAL_DBL_MP13X_PATH/package/dbl-tf-a-mbedtls/Config.in"

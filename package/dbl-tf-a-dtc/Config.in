@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright 2026 Deadband Inc.
+config BR2_PACKAGE_DBL_TF_A_DTC
+	bool
+	default y if BR2_TARGET_ARM_TRUSTED_FIRMWARE
+	help
+	  DTC source tree for TF-A libfdt (contrib/dtc). TF-A v2.16 takes
+	  libfdt from a git submodule that release tarballs leave out.
+	  Pinned to TF-A's submodule commit.

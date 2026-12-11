@@ -117,6 +117,26 @@ define ARM_TRUSTED_FIRMWARE_DBL_MP13X_COPY_DTSI
 endef
 ARM_TRUSTED_FIRMWARE_PRE_BUILD_HOOKS += ARM_TRUSTED_FIRMWARE_DBL_MP13X_COPY_DTSI
 
+# TF-A v2.16 git submodules, empty in the release tarball. Their makefiles
+# hardcode the paths (no variable):
+#   contrib/dtc   libfdt, from package dbl-tf-a-dtc (TF-A's pin)
+#   contrib/zlib  ST platforms, zlib 1.3.2 = TF-A's pin = Buildroot libzlib,
+#                 extracted from libzlib's verified tarball (not its build dir)
+define ARM_TRUSTED_FIRMWARE_DBL_MP13X_COPY_SUBMODULES
+	rm -rf $(@D)/contrib/dtc $(@D)/contrib/zlib
+	cp -r $(DBL_TF_A_DTC_DIR) $(@D)/contrib/dtc
+	mkdir -p $(@D)/contrib/zlib
+	$(call suitable-extractor,$(LIBZLIB_SOURCE)) $(LIBZLIB_DL_DIR)/$(LIBZLIB_SOURCE) | \
+		$(TAR) --strip-components=1 -C $(@D)/contrib/zlib $(TAR_OPTIONS) -
+endef
+ARM_TRUSTED_FIRMWARE_PRE_BUILD_HOOKS += ARM_TRUSTED_FIRMWARE_DBL_MP13X_COPY_SUBMODULES
+$(ARM_TRUSTED_FIRMWARE_TARGET_BUILD): | dbl-tf-a-dtc libzlib-source
+
+# TF-A v2.16 links host tools with HOSTLD, else the environment's LD (Nix
+# stdenv sets LD=ld: no libc, link fails). Link through the host compiler
+# like Buildroot's HOSTCC
+ARM_TRUSTED_FIRMWARE_MAKE_OPTS += HOSTLD="$(HOSTCC) $(HOST_LDFLAGS)"
+
 UBOOT_PRE_BUILD_HOOKS += UBOOT_DBL_MP13X_COPY_DTSI
 
 # U-Boot env text, used for both uboot.env (flash) and compiled default env.
@@ -239,7 +259,7 @@ endef
 ARM_TRUSTED_FIRMWARE_POST_BUILD_HOOKS += ARM_TRUSTED_FIRMWARE_DBL_MP13X_TARGET_FIPTOOL
 define ARM_TRUSTED_FIRMWARE_DBL_MP13X_INSTALL_FIPTOOL
 	$(INSTALL) -D -m 0755 $(@D)/fiptool-target $(TARGET_DIR)/usr/bin/fiptool
-	$(INSTALL) -D -m 0755 $(DBL_MP13X_FIPTOOL_DIR)/fiptool $(HOST_DIR)/bin/fiptool
+	$(INSTALL) -D -m 0755 $(ARM_TRUSTED_FIRMWARE_IMG_DIR)/tools/fiptool/fiptool $(HOST_DIR)/bin/fiptool
 endef
 ARM_TRUSTED_FIRMWARE_POST_INSTALL_TARGET_HOOKS += ARM_TRUSTED_FIRMWARE_DBL_MP13X_INSTALL_FIPTOOL
 $(ARM_TRUSTED_FIRMWARE_TARGET_BUILD): | openssl

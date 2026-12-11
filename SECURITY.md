@@ -36,7 +36,7 @@ This project tracks upstream LTS releases through Buildroot 2025.02.y (LTS). All
 | Buildroot | 2025.02.y (LTS) | [CHANGES](https://gitlab.com/buildroot.org/buildroot/-/blob/2025.02/CHANGES) |
 | Linux kernel | 6.12.112 (LTS) | pinned in defconfig `BR2_LINUX_KERNEL_CUSTOM_VERSION_VALUE`; toolchain headers pinned to match (`BR2_DEFAULT_KERNEL_VERSION`) |
 | U-Boot | 2026.07 | pinned in defconfig `BR2_TARGET_UBOOT_CUSTOM_VERSION_VALUE` |
-| TF-A | lts-v2.14.10 (LTS) | pinned in defconfig `BR2_TARGET_ARM_TRUSTED_FIRMWARE_CUSTOM_TARBALL_LOCATION` |
+| TF-A | v2.16.0 | pinned in defconfig `BR2_TARGET_ARM_TRUSTED_FIRMWARE_CUSTOM_TARBALL_LOCATION` |
 | OP-TEE | 4.11.0 | pinned in defconfig `BR2_TARGET_OPTEE_OS_CUSTOM_TARBALL_LOCATION` |
 
 Hashes for versions pinned past the Buildroot release: `nix/source-hashes.nix`.

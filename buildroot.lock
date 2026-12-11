@@ -17,13 +17,13 @@
       "https://sources.buildroot.net/acl-2.3.2.tar.xz"
     ]
   },
-  "arm-trusted-firmware-lts-v2.14.10.tar.gz": {
+  "arm-trusted-firmware-v2.16.0.tar.gz": {
     "algo": "sha256",
-    "checksum": "27ea020f37b253f2638fdeb1f16ce7f59bfecf955777fee2feeebe423bd7a929",
+    "checksum": "c6b64929bc41877f657699f054cb3ead81c546a1221b691e448e506665eec9dd",
     "uris": [
-      "https://github.com/ARM-software/arm-trusted-firmware/archive/lts-v2.14.10/arm-trusted-firmware-lts-v2.14.10.tar.gz",
-      "https://sources.buildroot.net/arm-trusted-firmware/arm-trusted-firmware-lts-v2.14.10.tar.gz",
-      "https://sources.buildroot.net/arm-trusted-firmware-lts-v2.14.10.tar.gz"
+      "https://github.com/ARM-software/arm-trusted-firmware/archive/v2.16.0/arm-trusted-firmware-v2.16.0.tar.gz",
+      "https://sources.buildroot.net/arm-trusted-firmware/arm-trusted-firmware-v2.16.0.tar.gz",
+      "https://sources.buildroot.net/arm-trusted-firmware-v2.16.0.tar.gz"
     ]
   },
   "attr-2.5.2.tar.xz": {
@@ -150,6 +150,15 @@
       "https://www.kernel.org/pub/software/utils/dtc/dtc-1.7.2.tar.xz",
       "https://sources.buildroot.net/dtc/dtc-1.7.2.tar.xz",
       "https://sources.buildroot.net/dtc-1.7.2.tar.xz"
+    ]
+  },
+  "dtc-1.8.1.tar.xz": {
+    "algo": "sha256",
+    "checksum": "23526015a6f1550e0541a53fe7acea1b5a11e3697cdf3a3bdc076abc38f6045d",
+    "uris": [
+      "https://www.kernel.org/pub/software/utils/dtc/dtc-1.8.1.tar.xz",
+      "https://sources.buildroot.net/dbl-tf-a-dtc/dtc-1.8.1.tar.xz",
+      "https://sources.buildroot.net/dtc-1.8.1.tar.xz"
     ]
   },
   "expat-2.8.4.tar.xz": {
