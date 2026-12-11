@@ -55,7 +55,7 @@ UNIT_CERTS = ["tos-key-stock", "nt-key-stock", "tos-key-service", "nt-key-servic
 SET_CERTS = [
     "tkc-stock",
     "tkc-service",
-    "cfg",
+    "cfg-stock",
     "tos-stock",
     "nt-stock",
     "tos-service",
@@ -121,7 +121,7 @@ def inputs(name, w, slot_xy, m):
     f = m[kind] if m else None
     if name.startswith("tkc"):
         return "tkc", slot_xy, {"tw": W, "ntw": W}
-    if name == "cfg":
+    if name.startswith("cfg"):
         return "cfg", slot_xy, {"fw_config": m["fw_config"]}
     if name.startswith("tos-key"):
         return "tos-key", W, {"pk": W}
@@ -219,7 +219,7 @@ def fip(img, fip_in, manifest_in, set_, kind, output):
         upd = []
         for n, fip_name in (
             (f"tkc-{kind}", "trusted-key-cert"),
-            ("cfg", "stm32mp-cfg-cert"),
+            ("cfg-stock", "stm32mp-cfg-cert"),
             (f"tos-key-{kind}", "tos-fw-key-cert"),
             (f"nt-key-{kind}", "nt-fw-key-cert"),
             (f"tos-{kind}", "tos-fw-cert"),

@@ -17,6 +17,10 @@
  * Stock build with the user presence PTA (CFG_USER_PRESENCE_PTA) signs FSBLs
  * after a button press, with STOCK_FSBL_SLOT and STOCK_FSBL_VERSION only
  *
+ * The TA does not enforce the W_s / W_c split. The split is a host-side
+ * convention (dbl-provision, dbl_rescue.py), the service FIP's U-Boot
+ * only continues on USB DFU boot pins.
+ *
  * Requires hardware SAES (BR2_PACKAGE_DBL_SOC_STM32MP135F).
  * On STM32MP13xD OP-TEE derives from an all-zero insecure HUK, every such device
  * has the same, publicly computable key.

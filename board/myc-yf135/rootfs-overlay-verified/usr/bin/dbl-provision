@@ -146,11 +146,9 @@ fsbl_is_unit() {
   dbl-tee unitkey-pubkeys >"$work/slots"
   [ "$(dd if="$1" bs=1 skip=148 count=64 2>/dev/null | xxd -p | tr -d '\n')" = \
     "$(sed -n "$((idx + 1))p" "$work/slots")" ] || return 1
-  i=0
   : >"$work/pkh"
   while read -r k; do
     printf '01000000%s' "$k" | xxd -r -p | sha256sum | cut -d' ' -f1 | xxd -r -p >>"$work/pkh"
-    i=$((i + 1))
   done <"$work/slots"
   [ "$(dd if="$1" bs=1 skip=212 count=256 2>/dev/null | sha256sum)" = "$(sha256sum <"$work/pkh")" ]
 }
@@ -328,6 +326,7 @@ cmd_fuse_pkhth() {
   # Linux reads OTP words 0-31 from shadow registers, loaded from the fuses at
   # reset. A write shows up only after the next reboot
   have=$(otp_words 24 8 | tr -d ' ')
+  [ "${#have}" -eq 64 ] || fail "OTP words 24-31 read as '$have', requires 64 hex digits"
   if [ "$have" = "$want" ]; then
     say "PKHTH already fused"
     return 0
@@ -409,6 +408,7 @@ cmd_close() {
   # Part number must be STM32MP13 F (RPN, OTP word 1 low 12 bits = 0x800)
   # Closing D/A parts = permanent boot failure
   rpn=$(otp_words 1)
+  [ "${#rpn}" -eq 8 ] || fail "OTP word 1 read as '$rpn', requires 8 hex digits"
   [ "$(printf '%03x' $((0x$rpn & 0xfff)))" = 800 ] || fail "not an STM32MP13xF (OTP word 1 $rpn)"
   # Proven chain (PKHTH = fsbl1 table, ROM accepted this boot's FSBL)
   [ "$have" = "$(cmd_pkhth)" ] || fail "PKHTH not fused or not the fsbl1 table"

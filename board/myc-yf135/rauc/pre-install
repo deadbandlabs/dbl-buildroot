@@ -66,7 +66,9 @@ booted=$(rauc status --detailed --output-format=shell | tr -d "'" | awk -F= '
 case "$new" in [0-9]*) ;; *) exit 0 ;; esac
 case "$booted" in [0-9]*) ;; *) exit 0 ;; esac
 oldest=$(printf '%s\n%s\n' "$new" "$booted" | sort -V | head -n1)
-[ "$new" = "$booted" ] || [ "$oldest" = "$booted" ] && exit 0
+if [ "$new" = "$booted" ] || [ "$oldest" = "$booted" ]; then
+  exit 0
+fi
 
 if [ "${DBL_ALLOW_DOWNGRADE:-0}" = 1 ]; then
   echo "downgrade $booted -> $new allowed by DBL_ALLOW_DOWNGRADE"
