@@ -28,6 +28,10 @@
 #                                  OTA (RAUC hook, stock boot): unit-sign release FIP
 #                                  for MANIFEST, write fip-active and pad. Unprovisioned
 #                                  unit (no unit-signed FIP on NAND): FIP written as is
+#   dbl-provision update-fsbl BL2 MANIFEST
+#                                  FSBL update (RAUC hook, consent session): unit-sign
+#                                  release BL2 for MANIFEST, EEPROM fsbl/set -> prev +
+#                                  new, then fsbl2, fsbl1. Safe to rerun
 # /ENDUSAGE
 #
 # Writes verified by readback, steps may be rerun. Fusing refuses mismatched existing values.
@@ -153,6 +157,19 @@ manifest() {
   [ "$(head -c 4 "$work/manifest.blob")" = DBLM ] || fail "no manifest in pad (full flash with manifest row?)"
 }
 
+# SHA-256 of the manifest in $work/manifest.blob (hex), identifies the release
+manifest_hash() {
+  head -c 364 "$work/manifest.blob" | sha256sum | cut -d' ' -f1
+}
+
+# EEPROM set slot (hex): manifest hash, then the set cert signatures in $work/c
+set_sigs() {
+  printf %s "$(manifest_hash)"
+  for s in tkc-stock tkc-service cfg-stock tos-stock nt-stock tos-service nt-service; do
+    cat "$work/c/$s.rs"
+  done
+}
+
 # Manifest field at byte offset $1, 32 bytes, hex
 mfield() {
   dd if="$work/manifest.blob" bs=1 skip="$1" count=32 2>/dev/null | xxd -p | tr -d '\n'
@@ -177,6 +194,36 @@ sign_fip() {
   done
   # shellcheck disable=SC2086
   fiptool update $args --out "$3" "$1" >/dev/null
+}
+
+# Service FIP certs (W_c) signed with slot $1, added to $work/c after sign_fip
+#   tkc, tos, nt     for the manifest (EEPROM set slot)
+#   tos-key, nt-key  release independent (EEPROM unit slot)
+sign_service() {
+  for t in tkc tos nt; do
+    sign_cert "$t" service "$1" "$work/manifest.blob"
+  done
+  for t in tos-key nt-key; do
+    sign_cert "$t" service "$1" -
+  done
+}
+
+# EEPROM set slot certs for the manifest, signed with slot $1, into $work/c
+# (no FIP written)
+sign_set() {
+  rm -rf "$work/c"
+  mkdir "$work/c"
+  for t in tkc cfg tos nt; do
+    sign_cert "$t" stock "$1" "$work/manifest.blob"
+  done
+  for t in tkc tos nt; do
+    sign_cert "$t" service "$1" "$work/manifest.blob"
+  done
+}
+
+# u32 LE at offset $2 of file $1
+u32() {
+  od -An -tu4 -j"$2" -N4 "$1" | tr -d ' '
 }
 
 # Slot index (0-7) whose key signed the trusted key cert of FIP file $1, or
@@ -221,26 +268,17 @@ cmd_sign() {
   sign_fip "$work/fip-in" stock "$work/fip.bin" "$SLOT"
   mtd_write fip-factory "$work/fip.bin"
   mtd_write fip-active "$work/fip.bin"
-  for t in tkc tos nt; do
-    sign_cert "$t" service "$SLOT" "$work/manifest.blob"
-  done
-  for t in tos-key nt-key; do
-    sign_cert "$t" service "$SLOT" -
-  done
+  sign_service "$SLOT"
 
   # 3. EEPROM (layout v2, board/myc-yf135/dbl-bootid.toml)
   unit=$(dbl-tee world-pubkeys | tr -d '\n')
   for c in tos-key-stock nt-key-stock tos-key-service nt-key-service; do
     unit=$unit$(cat "$work/c/$c.rs")
   done
-  set=$(dd if="$work/manifest.blob" bs=364 count=1 2>/dev/null | sha256sum | cut -d' ' -f1)
-  for c in tkc-stock tkc-service cfg-stock tos-stock nt-stock tos-service nt-service; do
-    set=$set$(cat "$work/c/$c.rs")
-  done
   eeprom_write header "$(printf DBID | xxd -p)02"
   eeprom_write unit "$unit"
   eeprom_write fsbl "$(head -c 512 "$work/fsbl" | xxd -p | tr -d '\n')"
-  eeprom_write set "$set"
+  eeprom_write set "$(set_sigs)"
   dbl-bootid erase fsbl-prev
   dbl-bootid erase set-prev
   say "signed; PKHTH $(table_hash "$work/fsbl")"
@@ -366,6 +404,49 @@ cmd_close() {
   say "closed (OTP word 0 $(otp_words 0), takes effect next boot)"
 }
 
+# Release BL2 $1 for manifest blob $2 (consent session, RAUC hook)
+# Order keeps NAND bootable: EEPROM (old set -> prev, new set), fsbl2, fsbl1
+cmd_update_fsbl() {
+  need_consent update-fsbl
+  [ -s "$2" ] || fail "no manifest.blob for $1"
+  cp "$2" "$work/manifest.blob"
+  [ "$(head -c 4 "$work/manifest.blob")" = DBLM ] || fail "$2: not a manifest"
+  # SIGN_FSBL is ungated (takeover): catch a BL2 not from this release
+  [ "$(head -c 4 "$1")" = STM2 ] || fail "$1: no STM32 header"
+  [ "$(tail -c +$((129 + $(u32 "$1" 104))) "$1" | head -c "$(u32 "$1" 76)" | sha256sum | cut -d' ' -f1)" = \
+    "$(mfield 12)" ] || fail "$1 payload differs from the manifest BL2 hash"
+  [ "$(u32 "$work/manifest.blob" 8)" = "$VERSION" ] ||
+    fail "manifest BL2 version $(u32 "$work/manifest.blob" 8), only $VERSION supported"
+
+  # Slot of the current FSBL, EEPROM copy (survives an interrupted fsbl1 write)
+  # On a torn EEPROM fsbl write `sign` rewrites the EEPROM from fsbl1 (prev lost)
+  dbl-bootid read fsbl "$work/cur"
+  head -c 512 "$work/cur" >"$work/cur-hdr"
+  fsbl_is_unit "$work/cur-hdr" || fail "EEPROM fsbl is not this unit's (run sign)"
+  slot=$(u32 "$work/cur-hdr" 136)
+
+  dbl-tee sign-fsbl "$slot" "$VERSION" "$1" "$work/fsbl" || fail "sign-fsbl failed"
+  fsbl_is_unit "$work/fsbl" || fail "signed FSBL does not carry this unit's key table"
+  zero_huk_check "$work/fsbl"
+  sign_set "$slot"
+
+  # EEPROM set already for this release (rerun)
+  # keep prev for the old release's rescue pair
+  dbl-bootid read set "$work/cur-set"
+  if [ "$(head -c 32 "$work/cur-set" | xxd -p | tr -d '\n')" = "$(manifest_hash)" ]; then
+    say "EEPROM set is this release already, prev kept"
+  else
+    dbl-bootid write fsbl-prev "$work/cur"
+    dbl-bootid write set-prev "$work/cur-set"
+    say "EEPROM fsbl, set -> fsbl-prev, set-prev"
+  fi
+  eeprom_write fsbl "$(head -c 512 "$work/fsbl" | xxd -p | tr -d '\n')"
+  eeprom_write set "$(set_sigs)"
+  mtd_write fsbl2 "$work/fsbl"
+  mtd_write fsbl1 "$work/fsbl"
+  say "FSBL updated (slot $slot), takes effect next boot"
+}
+
 # Release FIP $1 for manifest blob $2 (stock boot, RAUC hook)
 cmd_install_fip() {
   [ -s "$2" ] || fail "no manifest.blob for $1"
@@ -435,6 +516,10 @@ case ${1:-} in
   install-fip)
     [ $# -eq 3 ] || usage
     cmd_install_fip "$2" "$3"
+    ;;
+  update-fsbl)
+    [ $# -eq 3 ] || usage
+    cmd_update_fsbl "$2" "$3"
     ;;
   *) usage ;;
 esac
