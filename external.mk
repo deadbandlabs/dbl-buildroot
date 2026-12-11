@@ -101,6 +101,12 @@ ifeq ($(BR2_PACKAGE_DBL_SERVICE),y)
 OPTEE_OS_MAKE_OPTS += CPPFLAGS="$(TARGET_CPPFLAGS) -DDBL_SERVICE"
 endif
 
+# Verified boot ships its own tee-supplicant.service (rootfs-overlay-verified).
+# /dev/tee* stay root-only, every TEE client runs as root
+ifeq ($(BR2_PACKAGE_DBL_VERIFIED_BOOT),y)
+OPTEE_CLIENT_CONF_OPTS += -DCFG_ENABLE_SYSTEMD=OFF -DCFG_ENABLE_UDEV=OFF
+endif
+
 # No loadable TAs: in-tree TAs are signed with OP-TEE's public default key,
 # which may be loaded by root. Early TAs (built into OP-TEE) remain.
 ifneq ($(BR2_TARGET_OPTEE_OS_SERVICES),y)
