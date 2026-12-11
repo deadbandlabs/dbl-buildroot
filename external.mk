@@ -130,6 +130,15 @@ define ARM_TRUSTED_FIRMWARE_DBL_MP13X_COPY_SUBMODULES
 		$(TAR) --strip-components=1 -C $(@D)/contrib/zlib $(TAR_OPTIONS) -
 endef
 ARM_TRUSTED_FIRMWARE_PRE_BUILD_HOOKS += ARM_TRUSTED_FIRMWARE_DBL_MP13X_COPY_SUBMODULES
+
+# TF-A `certificates` has no dependency on the fw-config DTB
+# (DTBS is never set), so make -j can run cert_create before dtc
+# Build the DTBs first; custom DTS are otherwise copied only by BUILD_CMDS, after this hook
+define ARM_TRUSTED_FIRMWARE_DBL_MP13X_DTBS_FIRST
+	cp -f $(ARM_TRUSTED_FIRMWARE_CUSTOM_DTS_PATH) $(@D)/fdts/
+	$(ARM_TRUSTED_FIRMWARE_MAKE_ENV) $(MAKE) -C $(@D) $(ARM_TRUSTED_FIRMWARE_MAKE_OPTS) dtbs
+endef
+ARM_TRUSTED_FIRMWARE_PRE_BUILD_HOOKS += ARM_TRUSTED_FIRMWARE_DBL_MP13X_DTBS_FIRST
 $(ARM_TRUSTED_FIRMWARE_TARGET_BUILD): | dbl-tf-a-dtc libzlib-source
 
 # TF-A v2.16 links host tools with HOSTLD, else the environment's LD (Nix

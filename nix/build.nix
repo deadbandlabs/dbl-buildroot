@@ -112,8 +112,27 @@ let
   allExternalSrcs = [ buildExternalSrc ] ++ extraExternalSrcs;
   brExternalValue = pkgs.lib.concatStringsSep ":" allExternalSrcs;
 
-  # bundle-images.sh imported as its own store path to prevent including all support/ scripts
-  bundleImagesScript = self + "/support/build/bundle-images.sh";
+  # bundle-images.sh finds its helpers from its repo root (../..):
+  # manifest tools in support/verified-boot/ and the test key in board/
+  # Only those are imported, so other support/ changes keep the build cache
+  bundleImagesSrc = builtins.path {
+    name = "bundle-images";
+    path = self;
+    filter =
+      path: _type:
+      let
+        relPath = pkgs.lib.removePrefix (toString self + "/") (toString path);
+        wanted = [
+          "support/build/bundle-images.sh"
+          "support/verified-boot"
+          "board/myc-yf135/insecure-test-key"
+        ];
+      in
+      builtins.any (
+        w: relPath == w || pkgs.lib.hasPrefix (w + "/") relPath || pkgs.lib.hasPrefix (relPath + "/") w
+      ) wanted;
+  };
+  bundleImagesScript = bundleImagesSrc + "/support/build/bundle-images.sh";
 
   # Shared defconfig merger also used by Makefile build
   mergeDefconfigScript = self + "/support/build/merge-defconfig.py";

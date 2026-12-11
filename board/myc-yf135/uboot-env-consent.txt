@@ -8,7 +8,9 @@
 # (SYSCFG_BOOTR BOOT[2:0] = 000). Unset, unreadable, or otherwise resets.
 #
 # The DFU host picks U-Boot's role with what is sent to stm32prog:
-#   flash layout       programs NAND, stm32prog resets when done
+#   flash layout       programs NAND. stm32prog resets only if the host sends a
+#                      DFU detach. With flash-dfu.sh, U-Boot continues
+#                      into a consent session on the newly written factory rootfs
 #   U-Boot script      (legacy image, mkimage -T script) runs, then stm32prog
 #                      returns, consent session = U-Boot boots factory rootfs
 # consent.tsv + consent.scr from bundle-images.sh, sent with flash-dfu.sh
