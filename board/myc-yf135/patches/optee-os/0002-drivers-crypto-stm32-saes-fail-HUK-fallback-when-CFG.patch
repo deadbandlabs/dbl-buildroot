@@ -1,0 +1,63 @@
+From 9980d5025a3756dd1823776db64a84c03e1ec8ed Mon Sep 17 00:00:00 2001
+From: Austin Shirley <austin@deadband.dev>
+Date: Mon, 14 Dec 2026 19:57:28 -0600
+Subject: [PATCH] drivers: crypto: stm32: saes: fail HUK fallback when
+ CFG_INSECURE=n
+
+On STM32MP13 the HUK is only usable through SAES. When SAES is not
+probed, huk_subkey_derive() falls back to __huk_subkey_derive(), which
+calls tee_otp_get_hw_unique_key(). Since commit fe33e9746 ("core: fail
+build when CFG_INSECURE=n used with zero HUK"), the only provider of
+that function on STM32MP13 is built only with CFG_INSECURE=y, so a
+CFG_INSECURE=n build fails to link:
+
+  core/kernel/huk_subkey.c:78: undefined reference to
+  `tee_otp_get_hw_unique_key'
+
+Provide a weak tee_otp_get_hw_unique_key() in the SAES driver that
+returns TEE_ERROR_SECURITY when CFG_INSECURE=n. Builds with SAES
+probed are unchanged. Without SAES, HUK derivation now fails instead
+of deriving keys from a known value.
+
+Fixes: fe33e9746fe6 ("core: fail build when CFG_INSECURE=n used with zero HUK")
+Upstream: https://github.com/deadbandlabs/optee_os/commit/9980d5025a3756dd1823776db64a84c03e1ec8ed
+Signed-off-by: Austin Shirley <austin@deadband.dev>
+---
+ core/drivers/crypto/stm32/stm32_saes.c | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/core/drivers/crypto/stm32/stm32_saes.c b/core/drivers/crypto/stm32/stm32_saes.c
+index 298dfecde..472dc4fe1 100644
+--- a/core/drivers/crypto/stm32/stm32_saes.c
++++ b/core/drivers/crypto/stm32/stm32_saes.c
+@@ -14,6 +14,7 @@
+ #include <kernel/huk_subkey.h>
+ #include <kernel/mutex.h>
+ #include <kernel/pm.h>
++#include <kernel/tee_common_otp.h>
+ #include <libfdt.h>
+ #include <mm/core_memprot.h>
+ #include <stdint.h>
+@@ -1282,6 +1283,19 @@ out:
+ 	return res;
+ }
+ 
++#ifndef CFG_INSECURE
++/*
++ * The HUK is not readable by software, it is only usable through SAES.
++ * When SAES is not probed, the default derivation uses this function.
++ * Fail instead of deriving keys from a known value.
++ */
++__weak TEE_Result
++tee_otp_get_hw_unique_key(struct tee_hw_unique_key *hwkey __unused)
++{
++	return TEE_ERROR_SECURITY;
++}
++#endif
++
+ /* Implement hardware HUK derivation using SAES resources */
+ TEE_Result huk_subkey_derive(enum huk_subkey_usage usage,
+ 			     const void *const_data, size_t const_data_len,
+-- 
+2.56.0
+
