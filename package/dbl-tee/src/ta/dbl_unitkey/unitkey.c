@@ -14,8 +14,6 @@
  * Service build (DBL_SERVICE) also signs any FSBL with the caller's pk_idx
  * and image_version. The ROM revokes all lower slots and raises its version
  * counter when it boots the result (per UM2885).
- * Stock build with the user presence PTA (CFG_USER_PRESENCE_PTA) signs FSBLs
- * after a button press, with STOCK_FSBL_SLOT and STOCK_FSBL_VERSION only
  *
  * The TA does not enforce the W_s / W_c split. The split is a host-side
  * convention (dbl-provision, dbl_rescue.py), the service FIP's U-Boot
@@ -56,24 +54,6 @@
 
 /* World keys: label || world || counter */
 #define WORLD_LABEL	"dbl-world-v1"
-
-#if defined(DBL_SERVICE) || defined(CFG_USER_PRESENCE_PTA)
-#define HAS_SIGN_FSBL
-#endif
-
-#if !defined(DBL_SERVICE) && defined(CFG_USER_PRESENCE_PTA)
-#include <pta_user_presence.h>
-
-/*
- * Stock FSBL slot and version. Warning: higher values revoke slots or raise
- * the ROM version counter. Raise only to prevent FSBL rollback if required!
- */
-#define STOCK_FSBL_SLOT		0
-#define STOCK_FSBL_VERSION	0
-/* Button press timeout and poll period */
-#define PRESENCE_TIMEOUT_MS	30000
-#define PRESENCE_POLL_MS	50
-#endif
 
 static TEE_Result load_slot(uint32_t slot, mbedtls_ecp_keypair *kp)
 {
@@ -152,7 +132,7 @@ static TEE_Result put_img(TEE_Param *p, const uint8_t *img, size_t len)
 	return TEE_SUCCESS;
 }
 
-#ifdef HAS_SIGN_FSBL
+#ifdef DBL_SERVICE
 static void put_u32(uint8_t *p, uint32_t v)
 {
 	p[0] = v;
@@ -291,52 +271,6 @@ static TEE_Result copy_img(const TEE_Param *p, uint8_t **img)
 	return TEE_SUCCESS;
 }
 
-#ifdef PRESENCE_TIMEOUT_MS
-/* Waits for a new button press, TEE_ERROR_TIMEOUT after PRESENCE_TIMEOUT_MS */
-static TEE_Result wait_presence(void)
-{
-	const TEE_UUID uuid = PTA_USER_PRESENCE_UUID;
-	TEE_TASessionHandle s = TEE_HANDLE_NULL;
-	TEE_Param p[TEE_NUM_PARAMS] = { };
-	TEE_Result res = TEE_ERROR_GENERIC;
-	uint32_t none = TEE_PARAM_TYPES(TEE_PARAM_TYPE_NONE,
-					TEE_PARAM_TYPE_NONE,
-					TEE_PARAM_TYPE_NONE,
-					TEE_PARAM_TYPE_NONE);
-
-	res = TEE_OpenTASession(&uuid, TEE_TIMEOUT_INFINITE, 0, NULL, &s,
-				NULL);
-	if (res)
-		return res;
-	p[0].value.a = PRESENCE_TIMEOUT_MS;
-	res = TEE_InvokeTACommand(s, TEE_TIMEOUT_INFINITE,
-				  PTA_USER_PRESENCE_CMD_ARM,
-				  TEE_PARAM_TYPES(TEE_PARAM_TYPE_VALUE_INPUT,
-						  TEE_PARAM_TYPE_NONE,
-						  TEE_PARAM_TYPE_NONE,
-						  TEE_PARAM_TYPE_NONE),
-				  p, NULL);
-	/* PTA ends the request on a press or timeout */
-	while (!res) {
-		res = TEE_InvokeTACommand(s, TEE_TIMEOUT_INFINITE,
-					  PTA_USER_PRESENCE_CMD_POLL, none,
-					  p, NULL);
-		if (res != TEE_ERROR_NO_DATA)
-			break;
-		TEE_Wait(PRESENCE_POLL_MS);
-		res = TEE_SUCCESS;
-	}
-	TEE_CloseTASession(s);
-	return res;
-}
-#else
-/* Service OP-TEE runs only in a consent session, no press needed */
-static TEE_Result wait_presence(void)
-{
-	return TEE_SUCCESS;
-}
-#endif
-
 /* Signs any FSBL, see DBL_UNITKEY_CMD_SIGN_FSBL */
 static TEE_Result sign_fsbl(uint32_t pt, TEE_Param params[TEE_NUM_PARAMS])
 {
@@ -349,19 +283,11 @@ static TEE_Result sign_fsbl(uint32_t pt, TEE_Param params[TEE_NUM_PARAMS])
 				  TEE_PARAM_TYPE_MEMREF_OUTPUT,
 				  TEE_PARAM_TYPE_NONE))
 		return TEE_ERROR_BAD_PARAMETERS;
-#ifdef PRESENCE_TIMEOUT_MS
-	if (params[0].value.a != STOCK_FSBL_SLOT ||
-	    params[0].value.b != STOCK_FSBL_VERSION)
-		return TEE_ERROR_ACCESS_DENIED;
-#endif
 	res = copy_img(&params[1], &img);
 	if (res)
 		return res;
-	res = wait_presence();
-	if (!res)
-		res = fsbl_sign_img(img, params[1].memref.size,
-				    params[0].value.a, params[0].value.b,
-				    &out_len);
+	res = fsbl_sign_img(img, params[1].memref.size, params[0].value.a,
+			    params[0].value.b, &out_len);
 	if (!res)
 		res = put_img(&params[2], img, out_len);
 	TEE_Free(img);
@@ -577,7 +503,7 @@ TEE_Result TA_InvokeCommandEntryPoint(void *sess_ctx __unused, uint32_t cmd,
 	switch (cmd) {
 	case DBL_UNITKEY_CMD_GET_PUBKEYS:
 		return get_pubkeys(param_types, params);
-#ifdef HAS_SIGN_FSBL
+#ifdef DBL_SERVICE
 	case DBL_UNITKEY_CMD_SIGN_FSBL:
 		return sign_fsbl(param_types, params);
 #endif
