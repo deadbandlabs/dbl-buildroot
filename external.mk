@@ -257,6 +257,17 @@ define ARM_TRUSTED_FIRMWARE_DBL_MP13X_CHECK_TBB_KEYS
 endef
 ARM_TRUSTED_FIRMWARE_POST_BUILD_HOOKS += ARM_TRUSTED_FIRMWARE_DBL_MP13X_CHECK_TBB_KEYS
 
+# cert_create uses random serials, the current time and random signatures
+# Replace its certificates with the fixed test key template used by test units
+define ARM_TRUSTED_FIRMWARE_DBL_MP13X_REPRODUCIBLE_CERTS
+	PATH=$(ARM_TRUSTED_FIRMWARE_IMG_DIR)/tools/fiptool:$(BR_PATH) $(HOST_DIR)/bin/python3 \
+		$(BR2_EXTERNAL_DBL_MP13X_PATH)/support/verified-boot/dbl_tbb_cert.py fip \
+		$(ARM_TRUSTED_FIRMWARE_IMG_DIR)/fip.bin -k $(DBL_MP13X_TBB_KEY) \
+		-o $(ARM_TRUSTED_FIRMWARE_IMG_DIR)/fip.bin
+endef
+ARM_TRUSTED_FIRMWARE_POST_BUILD_HOOKS += ARM_TRUSTED_FIRMWARE_DBL_MP13X_REPRODUCIBLE_CERTS
+$(ARM_TRUSTED_FIRMWARE_TARGET_BUILD): | host-openssl host-python-cryptography
+
 # Target fiptool for dbl-provision (unit certificate splice)
 DBL_MP13X_FIPTOOL_DIR = $(ARM_TRUSTED_FIRMWARE_DIR)/tools/fiptool
 define ARM_TRUSTED_FIRMWARE_DBL_MP13X_TARGET_FIPTOOL
@@ -348,6 +359,9 @@ $(BINARIES_DIR)/rootfs.ubi: \
 	$(BINARIES_DIR)/overlay.ubifs \
 	$(BINARIES_DIR)/optee_ss.ubifs \
 	$(BINARIES_DIR)/uboot.env
+
+# ubinize picks a random image sequence number. Take it from rootfs.img instead:
+UBI_UBINIZE_OPTS += -Q 0x$$(sha256sum $(BINARIES_DIR)/rootfs.img | cut -c1-8)
 
 # Project version derived from dbl-buildroot git state at build. Sets:
 #   - U-Boot binary, via localversion -> CONFIG_VERSION_VARIABLE

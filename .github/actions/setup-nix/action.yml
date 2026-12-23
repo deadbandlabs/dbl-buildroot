@@ -55,7 +55,7 @@ runs:
         github_access_token: ${{ contains(github.server_url, 'github.com') && github.token || inputs.github-external-token }}
         nix_conf: |
           build-users-group =
-          sandbox = false
+          sandbox = true
           max-jobs = ${{ inputs.max-jobs }}
           ${{ inputs.cores != '' && format('cores = {0}', inputs.cores) || '' }}
 

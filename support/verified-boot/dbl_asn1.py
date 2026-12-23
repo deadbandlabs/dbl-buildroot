@@ -126,19 +126,28 @@ def engine_args(engine, form="-keyform"):
     return ["-engine", engine, form, "engine"] if engine else []
 
 
-def openssl_sign(data, key, engine, digest):
+def openssl_sign(data, key, engine, digest, *opts):
     """DER signature of data from openssl dgst (key PEM, or with engine a key ID)"""
     with tempfile.TemporaryDirectory() as t:
         d = os.path.join(t, "data")
         open(d, "wb").write(data)
         return run(
-            "openssl", "dgst", f"-{digest}", "-sign", key, *engine_args(engine), d
+            "openssl",
+            "dgst",
+            f"-{digest}",
+            "-sign",
+            key,
+            *engine_args(engine),
+            *opts,
+            d,
         )
 
 
 def ecdsa_sign(data, key, engine, size):
     """Raw r || s over data, SHA-256 (size 32) or SHA-384 (size 48)"""
-    return sig_to_rs(openssl_sign(data, key, engine, f"sha{size * 8}"), size)
+    # RFC 6979 nonce for key files (for reproducible builds, OpenSSL >= 3.2)
+    opts = [] if engine else ["-sigopt", "nonce-type:1"]
+    return sig_to_rs(openssl_sign(data, key, engine, f"sha{size * 8}", *opts), size)
 
 
 def p256_xy(path):

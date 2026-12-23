@@ -87,8 +87,9 @@ let
   };
 
   # Filtered external source to only dirs that affect the Buildroot output
-  # Excludes docs/, .github/, nix/, support/, README.md, etc. so that changes
+  # Excludes docs/, .github/, nix/, README.md, etc. so that changes
   # to those files do not invalidate the build cache.
+  # From support/ only the certificate script external.mk runs
   buildExternalSrc = builtins.path {
     name = "external";
     path = self;
@@ -104,7 +105,13 @@ let
       || topLevel == "external.mk"
       || topLevel == "configs"
       || topLevel == "package"
-      || topLevel == "board";
+      || topLevel == "board"
+      || builtins.elem relPath [
+        "support"
+        "support/verified-boot"
+        "support/verified-boot/dbl_asn1.py"
+        "support/verified-boot/dbl_tbb_cert.py"
+      ];
   };
 
   # Combined BR2_EXTERNAL value: base external + any downstream overlays.
