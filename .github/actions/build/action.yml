@@ -170,7 +170,7 @@ runs:
     - name: Build SDK  # (nix-build mode, opt-in)
       if: ${{ inputs.build-mode == 'nix-build' && inputs.build-sdk == 'true' }}
       shell: bash
-      run: nix build '${{ inputs.nix-flake }}#sdk' --print-build-logs
+      run: nix build '${{ inputs.nix-flake }}#sdk' --out-link result-sdk --print-build-logs
 
     # Locate outputs
 

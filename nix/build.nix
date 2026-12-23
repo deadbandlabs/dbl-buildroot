@@ -311,19 +311,17 @@ let
   ) "DBL_SERVICE_FIP=$PWD/output-programmer/images/fip.bin";
 
   # Loaders build per variant (sharing would change release hash)
+  # sdkOnly outputs Buildroot's SDK tarball instead of the images
   mkImage =
     {
       name,
       variantFragments,
       loaderFragments ? [ ],
+      sdkOnly ? false,
     }:
     pkgs.stdenv.mkDerivation {
       inherit name;
       src = buildroot;
-      outputs = [
-        "out"
-        "sdk"
-      ];
 
       patchPhase = ''
         sed -i 's%--disable-makeinstall-chown%--disable-makeinstall-chown --disable-makeinstall-setuid%' \
@@ -367,41 +365,38 @@ let
       + ''
         ${makeFHSEnv}/bin/make-with-fhs-env \
           BR2_JLEVEL=$NIX_BUILD_CORES \
-          BR2_EXTERNAL=${brExternalValue} ${serviceFipArg}
-        ${makeFHSEnv}/bin/make-with-fhs-env \
-          BR2_JLEVEL=$NIX_BUILD_CORES \
-          BR2_EXTERNAL=${brExternalValue} ${serviceFipArg} \
-          sdk
+          BR2_EXTERNAL=${brExternalValue} ${serviceFipArg} ${pkgs.lib.optionalString sdkOnly "sdk"}
       '';
 
-      installPhase = ''
-        mkdir -p $out/images $sdk
-
-        cp -r output/images/. $out/images/
-        # Unused (forced on by BR2_TARGET_ROOTFS_UBI) and not reproducible:
-        # mkfs.ubifs orders hard-linked files by host inode number
-        rm -f $out/images/rootfs.ubifs
-        rm -f $out/images/*_sdk-buildroot.tar.gz
-      ''
-      + (
-        if programmerFragment != null then
-          # With programmer, bundleImagesScript produces the flashlayout.tsv
+      installPhase =
+        if sdkOnly then
           ''
-            ${pkgs.bash}/bin/bash ${bundleImagesScript} \
-              $out/images \
-              $PWD/output-programmer/images \
-              ${buildExternalSrc}/${flashLayoutPath} \
-              $(grep -q '^BR2_PACKAGE_DBL_VERIFIED_BOOT=y' .config && echo "$PWD/output/host/bin")
+            mkdir -p $out
+            cp output/images/*_sdk-buildroot.tar.gz $out/sdk.tar.gz
           ''
         else
           ''
-            sed 's|../../output/latest/images/|./|g' ${buildExternalSrc}/${flashLayoutPath} > $out/images/flashlayout.tsv
+            mkdir -p $out/images
+            cp -r output/images/. $out/images/
+            # Unused (forced on by BR2_TARGET_ROOTFS_UBI) and not reproducible:
+            # mkfs.ubifs orders hard-linked files by host inode number
+            rm -f $out/images/rootfs.ubifs
           ''
-      )
-      + ''
-
-        cp output/images/*_sdk-buildroot.tar.gz $sdk/sdk.tar.gz
-      '';
+          + (
+            if programmerFragment != null then
+              # With programmer, bundleImagesScript produces the flashlayout.tsv
+              ''
+                ${pkgs.bash}/bin/bash ${bundleImagesScript} \
+                  $out/images \
+                  $PWD/output-programmer/images \
+                  ${buildExternalSrc}/${flashLayoutPath} \
+                  $(grep -q '^BR2_PACKAGE_DBL_VERIFIED_BOOT=y' .config && echo "$PWD/output/host/bin")
+              ''
+            else
+              ''
+                sed 's|../../output/latest/images/|./|g' ${buildExternalSrc}/${flashLayoutPath} > $out/images/flashlayout.tsv
+              ''
+          );
 
       hardeningDisable = [ "format" ];
       dontFixup = true;
@@ -410,6 +405,12 @@ let
   build = mkImage {
     name = projectName;
     variantFragments = [ ];
+  };
+
+  sdk = mkImage {
+    name = "${projectName}-sdk";
+    variantFragments = [ ];
+    sdkOnly = true;
   };
 
   # Same as Makefile MODE=debug
@@ -423,9 +424,8 @@ let
   };
 in
 {
-  inherit lockfile debug;
+  inherit lockfile debug sdk;
   default = build;
-  sdk = build.sdk;
   toolchain = toolchainSdk;
   toolchain-lockfile = toolchainPackages.packageLockFile;
 }

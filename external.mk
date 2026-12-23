@@ -123,7 +123,7 @@ ARM_TRUSTED_FIRMWARE_PRE_BUILD_HOOKS += ARM_TRUSTED_FIRMWARE_DBL_MP13X_COPY_DTSI
 # TF-A v2.16 git submodules, empty in the release tarball. Their makefiles
 # hardcode the paths (no variable):
 #   contrib/dtc   libfdt, from package dbl-tf-a-dtc (TF-A's pin)
-#   contrib/zlib  ST platforms, zlib 1.3.2 = TF-A's pin = Buildroot libzlib,
+#   contrib/zlib  ST platforms, Buildroot's libzlib version (TF-A pins 1.3.2),
 #                 extracted from libzlib's verified tarball (not its build dir)
 define ARM_TRUSTED_FIRMWARE_DBL_MP13X_COPY_SUBMODULES
 	rm -rf $(@D)/contrib/dtc $(@D)/contrib/zlib
