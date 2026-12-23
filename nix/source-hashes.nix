@@ -7,10 +7,10 @@
 {
   # Kernel + toolchain headers
   # https://cdn.kernel.org/pub/linux/kernel/v6.x/sha256sums.asc
-  "linux-6.12.121.tar.xz" = "7b2d2012e6ec4014dd5c4762100e110bc48ee03852ca687afde8a21e85d62608";
+  "linux-6.12.123.tar.xz" = "392e4f76ff9c70efabf4dc6d35ed340934b8b8c58e1c02fe8e19c53d842d37d5";
 
-  # U-Boot (as buildroot 2026.08 uboot.hash)
-  "u-boot-2026.07.tar.bz2" = "78e8bfc382fe388f9b55aa1daf8c563522a037779b5d4c349d1415e381f1243e";
+  # U-Boot (as buildroot master uboot.hash)
+  "u-boot-2026.10.tar.bz2" = "3f856da3cbbc93af51ff95fde18588a348b4a26723b01d9841e999d988481015";
 
   # TF-A, GitHub archive of v2.16.0 (87cc23006627)
   "arm-trusted-firmware-v2.16.0.tar.gz" =
@@ -21,7 +21,7 @@
   "optee-client-4.11.0.tar.gz" = "64fda6c814fa527d3d8badb3340a70dbc1c914377826e0c43eb1e8f778e72082";
 
   # mbedTLS for TF-A TBB (package/dbl-tf-a-mbedtls/dbl-tf-a-mbedtls.hash)
-  "mbedtls-3.6.7.tar.bz2" = "a7e8bcbec0e6f761b4af24f25677626b35f762f68eef79c08677a363212d11f6";
+  "mbedtls-3.6.8.tar.bz2" = "bc54b818e87f49c0b3281dd85d24adaede0e63b4e822e3fbd49c005a38b9595b";
 
   # DTC for TF-A libfdt (package/dbl-tf-a-dtc/dbl-tf-a-dtc.hash)
   "dtc-1.8.1.tar.xz" = "23526015a6f1550e0541a53fe7acea1b5a11e3697cdf3a3bdc076abc38f6045d";

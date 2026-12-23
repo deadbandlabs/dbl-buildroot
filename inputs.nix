@@ -13,8 +13,8 @@
   # a full-SHA rev to be allowed in pure eval mode
   buildroot = {
     url = "https://gitlab.com/buildroot.org/buildroot.git";
-    # 2025.02.18 (LTS)
-    rev = "d030e36bbc9669230c015be971b14b6e062cfdde";
+    # 2025.02.21 (LTS)
+    rev = "6b6878cd7492cbe4aa0850b649a07599569022c0";
     flake = false;
   };
 }

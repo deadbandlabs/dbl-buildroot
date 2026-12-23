@@ -69,6 +69,12 @@ precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 Deadband Inc."
 SPDX-License-Identifier = "BSD-2-Clause"
 
+[[annotations]]
+path = "board/myc-yf135/patches/mtd/*.patch"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 Paul Spooren <mail@aparcar.org>"
+SPDX-License-Identifier = "GPL-2.0-only"
+
 # Package hash files are factual upstream checksum data, not authored code
 [[annotations]]
 path = "package/**/*.hash"

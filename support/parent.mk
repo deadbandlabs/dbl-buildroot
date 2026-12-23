@@ -46,7 +46,7 @@ build:
 	nix build '$(DBL_BR_FLAKEREF)'
 
 sdk:
-	nix build '$(DBL_BR_FLAKEREF)#sdk'
+	nix build '$(DBL_BR_FLAKEREF)#sdk' --out-link result-sdk
 
 develop:
 	nix develop '$(DBL_BR_FLAKEREF)'
