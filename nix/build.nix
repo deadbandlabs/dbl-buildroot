@@ -193,6 +193,18 @@ let
       mkdir -p $out
       tar -xf output/images/*_sdk-buildroot.tar.gz -C $out --strip-components=1
       ${pkgs.bash}/bin/bash $out/relocate-sdk.sh
+
+      # Remove differences that occur per build for a reproducible result:
+      # * archive index times
+      # * relocation list order
+      # * libtool's command line limit (from the build machine)
+      # Skips .a files that are not archives (e.g. glibc's libmcheck.a)
+      find $out -type f -name '*.a' | while read -r lib; do
+        [ "$(head -c 7 "$lib")" = '!<arch>' ] || continue
+        $out/bin/*-buildroot-*-gcc-ranlib -D "$lib"
+      done
+      LC_ALL=C sort -o $out/share/buildroot/sdk-relocs $out/share/buildroot/sdk-relocs
+      sed -i 's/^max_cmd_len=.*/max_cmd_len=1572864/' $out/bin/libtool
     '';
     hardeningDisable = [ "format" ];
     dontFixup = true;
