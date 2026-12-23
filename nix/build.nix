@@ -378,6 +378,9 @@ let
         mkdir -p $out/images $sdk
 
         cp -r output/images/. $out/images/
+        # Unused (forced on by BR2_TARGET_ROOTFS_UBI) and not reproducible:
+        # mkfs.ubifs orders hard-linked files by host inode number
+        rm -f $out/images/rootfs.ubifs
         rm -f $out/images/*_sdk-buildroot.tar.gz
       ''
       + (
